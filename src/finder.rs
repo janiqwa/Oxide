@@ -11,6 +11,7 @@ const INDEX: &[(usize, &str, &str)] = &[
     (7, "Pure black background", "amoled oled dark theme"),
     (7, "Close to tray", "background minimize window exit quit"),
     (7, "Start with Windows", "startup autostart boot launch"),
+    (7, "Discord status", "rich presence activity profile watching share"),
     (1, "Play the next episode automatically", "autoplay binge"),
     (1, "Ask if you're still watching", "idle sleep pause"),
     (1, "Play torrents directly", "p2p magnet"),

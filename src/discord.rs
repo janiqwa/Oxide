@@ -1,0 +1,217 @@
+use anyhow::{Result, anyhow, bail};
+use serde_json::{Value, json};
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
+use tokio::sync::{mpsc, watch};
+use tokio::time::{sleep, timeout};
+
+const APP: &str = "1583224235155914804";
+const LOGO: &str = "https://raw.githubusercontent.com/janiqwa/Oxide/main/ui/img/icon.png";
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Activity {
+    pub watching: bool,
+    pub details: String,
+    pub state: String,
+    pub image: Option<String>,
+    pub times: Option<(i64, i64)>,
+}
+
+impl Activity {
+    pub fn same(&self, other: &Self) -> bool {
+        let close = match (self.times, other.times) {
+            (Some(a), Some(b)) => (a.0 - b.0).abs() <= 2 && (a.1 - b.1).abs() <= 2,
+            (a, b) => a == b,
+        };
+        close && Self { times: None, ..self.clone() } == Self { times: None, ..other.clone() }
+    }
+
+    fn json(&self, plain: bool) -> Value {
+        let mut v = json!({ "type": if self.watching { 3 } else { 0 } });
+        for (key, text) in [("details", &self.details), ("state", &self.state)] {
+            if let Some(text) = fit(text) {
+                v[key] = json!(text);
+            }
+        }
+        if let Some((start, end)) = self.times {
+            v["timestamps"] = json!({ "start": start, "end": end });
+        }
+        if !plain {
+            v["status_display_type"] = json!(if self.watching { 2 } else { 0 });
+            v["assets"] = json!({ "large_image": self.image.as_deref().unwrap_or(LOGO), "large_text": "Oxide" });
+        }
+        v
+    }
+}
+
+fn fit(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let mut out: String = text.chars().take(128).collect();
+    while out.encode_utf16().count() > 128 || (out.len() < text.len() && out.encode_utf16().count() > 127) {
+        out.pop();
+    }
+    if out.len() < text.len() {
+        out.push('…');
+    }
+    Some(format!("{out:<2}"))
+}
+
+pub fn public_poster(id: &str, poster: Option<&str>) -> Option<String> {
+    if id.starts_with("tt") && id.len() > 2 && id[2..].bytes().all(|b| b.is_ascii_digit()) {
+        return Some(format!("https://images.metahub.space/poster/medium/{id}/img"));
+    }
+    poster.filter(|p| p.starts_with("https://image.tmdb.org/") && p.len() <= 256).map(Into::into)
+}
+
+fn pipe() -> String {
+    std::env::var("NUVIO_RS_DISCORD").ok().filter(|_| cfg!(debug_assertions)).unwrap_or_else(|| r"\\.\pipe\discord-ipc-".into())
+}
+
+pub async fn share(wanted: watch::Receiver<Option<Activity>>) {
+    run(APP, pipe(), wanted).await;
+}
+
+async fn run(app: &str, pipe: String, mut wanted: watch::Receiver<Option<Activity>>) {
+    while wanted.wait_for(Option::is_some).await.is_ok() {
+        let _ = publish(app, &pipe, &mut wanted).await;
+        if wanted.borrow().is_some() {
+            sleep(Duration::from_secs(15)).await;
+        }
+    }
+}
+
+fn open(pipe: &str) -> Result<NamedPipeClient> {
+    (0..10).find_map(|i| ClientOptions::new().open(format!("{pipe}{i}")).ok()).ok_or_else(|| anyhow!("Discord isn't running"))
+}
+
+async fn write(to: &mut (impl AsyncWrite + Unpin), op: u32, body: &Value) -> Result<()> {
+    let body = body.to_string();
+    let mut frame = Vec::with_capacity(body.len() + 8);
+    frame.extend(op.to_le_bytes());
+    frame.extend((body.len() as u32).to_le_bytes());
+    frame.extend(body.as_bytes());
+    to.write_all(&frame).await?;
+    Ok(to.flush().await?)
+}
+
+async fn read(from: &mut (impl AsyncRead + Unpin)) -> Result<(u32, Value)> {
+    let (op, size) = (from.read_u32_le().await?, from.read_u32_le().await?);
+    if size > 1 << 20 {
+        bail!("Discord sent too much");
+    }
+    let mut body = vec![0; size as usize];
+    from.read_exact(&mut body).await?;
+    Ok((op, serde_json::from_slice(&body)?))
+}
+
+async fn hear(inbox: &mut mpsc::Receiver<(u32, Value)>, to: &mut (impl AsyncWrite + Unpin)) -> Result<Value> {
+    loop {
+        match inbox.recv().await {
+            Some((1, v)) => return Ok(v),
+            Some((3, v)) => write(to, 4, &v).await?,
+            Some((4, _)) => {}
+            _ => bail!("Discord closed the connection"),
+        }
+    }
+}
+
+async fn publish(app: &str, pipe: &str, wanted: &mut watch::Receiver<Option<Activity>>) -> Result<()> {
+    let (mut from, mut to) = tokio::io::split(open(pipe)?);
+    let (tell, mut inbox) = mpsc::channel(8);
+    let reader = tokio::spawn(async move {
+        while let Ok(frame) = read(&mut from).await {
+            if tell.send(frame).await.is_err() {
+                break;
+            }
+        }
+    });
+    let got = async {
+        let wait = Duration::from_secs(10);
+        write(&mut to, 0, &json!({ "v": 1, "client_id": app })).await?;
+        timeout(wait, hear(&mut inbox, &mut to)).await??;
+        let mut count = 0;
+        loop {
+            let now = wanted.borrow_and_update().clone();
+            for plain in [false, true] {
+                count += 1;
+                let activity = now.as_ref().map(|a| a.json(plain));
+                write(&mut to, 1, &json!({ "cmd": "SET_ACTIVITY", "args": { "pid": std::process::id(), "activity": activity }, "nonce": count.to_string() })).await?;
+                if timeout(wait, hear(&mut inbox, &mut to)).await??["evt"] != "ERROR" {
+                    break;
+                }
+            }
+            if now.is_none() {
+                return Ok(());
+            }
+            sleep(Duration::from_secs(4)).await;
+            loop {
+                tokio::select! {
+                    changed = wanted.changed() => break changed?,
+                    heard = hear(&mut inbox, &mut to) => { heard?; }
+                }
+            }
+        }
+    }
+    .await;
+    reader.abort();
+    got
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+
+    #[test]
+    fn text_fits_what_discord_takes() {
+        assert_eq!(fit("  "), None);
+        assert_eq!(fit("X").unwrap(), "X ");
+        assert_eq!(fit(&"é".repeat(128)).unwrap().chars().count(), 128);
+        let long = fit(&"😀".repeat(100)).unwrap();
+        assert!(long.ends_with('…') && long.encode_utf16().count() <= 128);
+    }
+
+    #[test]
+    fn only_public_posters_are_sent() {
+        assert_eq!(public_poster("tt0903747", Some("https://x.com/secret-key/p.jpg")).unwrap(), "https://images.metahub.space/poster/medium/tt0903747/img");
+        assert_eq!(public_poster("kitsu:1", Some("https://x.com/secret-key/p.jpg")), None);
+        assert_eq!(public_poster("tt/../x", None), None);
+        assert!(public_poster("tmdb:1", Some("https://image.tmdb.org/t/p/w500/a.jpg")).is_some());
+    }
+
+    #[test]
+    fn small_time_drift_is_not_a_change() {
+        let a = |at| Activity { details: "Dune".into(), times: Some((at, at + 100)), ..Default::default() };
+        assert!(a(10).same(&a(12)) && !a(10).same(&a(20)));
+        assert!(!a(10).same(&Activity { times: None, ..a(10) }));
+    }
+
+    async fn next(pipe: &mut NamedPipeServer) -> Value {
+        read(pipe).await.unwrap().1
+    }
+
+    #[tokio::test]
+    async fn talks_to_discord() {
+        let pipe = format!(r"\\.\pipe\oxide-test-{}-", std::process::id());
+        let mut server = ServerOptions::new().create(format!("{pipe}0")).unwrap();
+        let (tell, wanted) = watch::channel(Some(Activity { watching: true, details: "Dune".into(), ..Default::default() }));
+        tokio::spawn(run("42", pipe, wanted));
+        server.connect().await.unwrap();
+        assert_eq!(next(&mut server).await["client_id"], "42");
+        write(&mut server, 1, &json!({ "evt": "READY" })).await.unwrap();
+        let first = next(&mut server).await;
+        assert_eq!((&first["cmd"], &first["args"]["activity"]["details"]), (&json!("SET_ACTIVITY"), &json!("Dune")));
+        assert!(first["args"]["activity"]["assets"].is_object());
+        write(&mut server, 1, &json!({ "evt": "ERROR" })).await.unwrap();
+        assert!(next(&mut server).await["args"]["activity"]["assets"].is_null());
+        write(&mut server, 1, &json!({ "evt": null })).await.unwrap();
+        write(&mut server, 3, &json!({ "n": 7 })).await.unwrap();
+        assert_eq!(read(&mut server).await.unwrap(), (4, json!({ "n": 7 })));
+        tell.send_replace(None);
+        assert!(next(&mut server).await["args"]["activity"].is_null());
+    }
+}

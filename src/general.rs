@@ -1,8 +1,10 @@
-use crate::core::{Core, with};
+use crate::core::{Core, post, with};
 use crate::{Page, SettingHit, Theme, ThemeColor, Tray};
+use nuvio::discord::{self, Activity, public_poster};
 use nuvio::theme::{THEMES, colors, parse, write};
 use nuvio::{finder, startup};
 use slint::winit_030::WinitWindowAccessor;
+use std::time::Duration;
 use slint::{CloseRequestResponse, Color, ComponentHandle, ModelRc, VecModel};
 
 fn color(rgb: u32) -> Color {
@@ -38,6 +40,7 @@ impl Core {
         self.ui.set_pure_black(s.black);
         self.ui.set_top_nav(s.top_bar);
         self.ui.set_to_tray(s.tray);
+        self.ui.set_discord(s.discord);
         self.ui.set_with_windows(startup::with_windows());
     }
 
@@ -91,6 +94,7 @@ impl Core {
     fn set_general(&mut self, what: &str, on: bool) {
         match what {
             "black" => self.state.black = on,
+            "discord" => self.state.discord = on,
             "topbar" => self.state.top_bar = on,
             "tray" => {
                 self.state.tray = on;
@@ -105,6 +109,57 @@ impl Core {
         }
         self.save();
         self.show_general();
+    }
+
+    pub fn watch_presence(&self) {
+        self.rt.spawn(discord::share(self.presence.subscribe()));
+        self.rt.spawn(async {
+            loop {
+                post(Core::show_presence);
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        });
+    }
+
+    fn show_presence(&mut self) {
+        let share = self.state.discord && !self.hidden && !self.ui.get_pin_cover();
+        let now = share.then(|| self.doing());
+        self.presence.send_if_modified(|old| {
+            let same = match (&*old, &now) {
+                (Some(a), Some(b)) => a.same(b),
+                (a, b) => a.is_none() && b.is_none(),
+            };
+            if !same {
+                *old = now;
+            }
+            !same
+        });
+    }
+
+    fn doing(&self) -> Activity {
+        let page = self.ui.get_page();
+        let plain = |details: String| Activity { details, ..Default::default() };
+        let listed = self.listed.as_ref().map(|t| (&t.meta, t.episode()));
+        let title = match page {
+            Page::Details => self.detail.as_ref().map(|m| (m, m.release_info.clone().unwrap_or_default())),
+            Page::Streams => listed,
+            _ => None,
+        };
+        if let Some((m, state)) = title {
+            return Activity { state, image: public_poster(&m.id, m.poster.as_deref()), ..plain(format!("Looking at {}", m.name)) };
+        }
+        match page {
+            Page::Player => self.playing().unwrap_or_else(|| plain("Watching something".into())),
+            Page::Search => plain("Searching for something to watch".into()),
+            Page::Library => plain("Browsing their library".into()),
+            Page::Settings => plain("Changing settings".into()),
+            Page::Downloads => plain("Browsing their downloads".into()),
+            Page::Calendar => plain("Checking upcoming episodes".into()),
+            Page::Grid => plain(format!("Browsing {}", self.ui.get_grid_title())),
+            Page::Folder => plain(format!("Browsing {}", self.ui.get_folder_title())),
+            Page::Person => plain(self.person.as_ref().map_or_else(|| "Browsing movies and shows".into(), |p| format!("Looking at {}", p.1))),
+            _ => plain("Browsing movies and shows".into()),
+        }
     }
 
     fn find_setting(&self, query: &str) {

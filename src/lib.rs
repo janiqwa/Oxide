@@ -4,6 +4,7 @@ pub mod anime;
 pub mod calendar;
 pub mod collections;
 pub mod debrid;
+pub mod discord;
 pub mod downloads;
 pub mod engine;
 pub mod finder;

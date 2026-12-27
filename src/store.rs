@@ -146,6 +146,7 @@ pub struct State {
     pub black: bool,
     pub top_bar: bool,
     pub tray: bool,
+    pub discord: bool,
     pub hide_type: bool,
     pub no_hover: bool,
     pub season_text: bool,

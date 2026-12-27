@@ -2,6 +2,7 @@ use crate::core::{Core, Slot, Target, now_ms, post, season_name, seasons_of};
 use crate::{App, Episode, Page, TrackRow, TuneRow};
 use anyhow::{Result, anyhow};
 use nuvio::anime;
+use nuvio::discord::{Activity, public_poster};
 use nuvio::engine::Engine;
 use nuvio::outside;
 use nuvio::player::{Command, Media, Mpv, Remote, Renderer, Snapshot, Track};
@@ -538,6 +539,26 @@ impl Core {
         self.ui.set_full(false);
         self.ui.set_panel(0);
         self.ui.set_player_error("".into());
+    }
+
+    pub fn playing(&self) -> Option<Activity> {
+        let (t, now) = (self.target.as_ref()?, &self.player.as_ref()?.snapshot);
+        let episode = t.episode();
+        let state = match (now.loaded && now.paused, episode.is_empty()) {
+            (true, true) => "Paused".into(),
+            (true, false) => format!("Paused, {episode}"),
+            _ => episode,
+        };
+        let speed = tune::settings(&self.state.tunes).iter().find(|s| s.0 == "speed").and_then(|s| s.1.parse().ok()).unwrap_or(1.0);
+        let start = now_ms() / 1000 - (now.position / speed) as i64;
+        let playing = now.loaded && !now.paused && !now.buffering && now.duration > 0.0;
+        Some(Activity {
+            watching: true,
+            details: t.meta.name.clone(),
+            state,
+            image: public_poster(&t.meta.id, t.meta.poster.as_deref()),
+            times: playing.then(|| (start, start + (now.duration / speed) as i64)),
+        })
     }
 
     pub fn video_shape(&self) -> f64 {

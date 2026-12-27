@@ -10,6 +10,7 @@ use nuvio::about::About;
 use nuvio::addon::{Catalog, Client, Manifest, Meta, Video};
 use nuvio::calendar::{self, Show};
 use nuvio::collections;
+use nuvio::discord::Activity;
 use nuvio::downloads::size;
 use nuvio::engine::Engine;
 use nuvio::images::{Images, Pixels, blurred, cache_name};
@@ -187,6 +188,7 @@ pub struct Core {
     pub airing_gen: u64,
     pub tray: Option<crate::Tray>,
     pub hidden: bool,
+    pub presence: tokio::sync::watch::Sender<Option<Activity>>,
     pub home_lines: Rc<VecModel<HomeLine>>,
     pub person: Option<(i64, String)>,
     pub person_gen: u64,
@@ -491,6 +493,7 @@ impl Core {
             airing: Rc::new(VecModel::default()),
             airing_gen: 0,
             tray: None,
+            presence: Default::default(),
             hidden: false,
             home_lines: Rc::new(VecModel::default()),
             restart: None,
@@ -523,6 +526,7 @@ impl Core {
         self.look_for_update();
         self.watch_schedule();
         self.show_tray();
+        self.watch_presence();
         let images = self.images.clone();
         self.rt.spawn_blocking(move || images.trim());
         if self.state.locked {
