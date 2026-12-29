@@ -835,7 +835,8 @@ export component App inherits Window {
     in property <string> theme-code;
     in property <bool> pure-black;
     in property <bool> to-tray;
-    in property <bool> discord;
+    in property <int> discord;
+    in property <bool> discord-no-browsing;
     in property <bool> with-windows;
     callback find-setting(string);
     callback pick-theme(int);
@@ -1333,7 +1334,8 @@ export component App inherits Window {
                             Setting { icon: @image-url("img/home.svg"); title: "Navigation"; Mid { Dropdown { options: ["Sidebar", "Top bar"]; current: top-nav ? 1 : 0; picked(i) => { root.set-general("topbar", i == 1); } } } }
                             Setting { icon: @image-url("img/download.svg"); title: "Close to tray"; detail: "Closing the window keeps Oxide running next to the clock, so downloads and episode notifications continue."; Mid { Toggle { on: to-tray; toggled(v) => { root.set-general("tray", v); } } } }
                             Setting { icon: @image-url("img/play.svg"); title: "Start with Windows"; detail: to-tray ? "Oxide starts in the tray without opening its window." : ""; Mid { Toggle { on: with-windows; toggled(v) => { root.set-general("start", v); } } } }
-                            Setting { icon: @image-url("img/person.svg"); title: "Discord status"; detail: "Shows what you're browsing or watching on your Discord profile."; last: true; Mid { Toggle { on: discord; toggled(v) => { root.set-general("discord", v); } } } }
+                            Setting { icon: @image-url("img/person.svg"); title: "Discord status"; detail: discord == 1 ? "Your Discord profile only says you're watching a movie or a show." : "Shows what you're browsing or watching on your Discord profile."; last: discord == 2; Mid { Dropdown { options: ["Show everything", "Hide titles", "Off"]; current: discord; picked(i) => { if i != 2 { root.set-general("discord-titles", i == 0); } root.set-general("discord", i != 2); } } } }
+                            if discord != 2 : Setting { icon: @image-url("img/search.svg"); title: "Discord status while browsing"; detail: "Turn this off to show a status only while a video is open."; last: true; Mid { Toggle { on: !discord-no-browsing; toggled(v) => { root.set-general("discord-browsing", v); } } } }
                         }
                     }
                     if shown-category == 0 : VerticalLayout {

@@ -1,6 +1,6 @@
 use crate::core::{Core, post, with};
 use crate::{Page, SettingHit, Theme, ThemeColor, Tray};
-use nuvio::discord::{self, Activity, public_poster};
+use nuvio::discord::{self, Activity, public_page, public_poster};
 use nuvio::theme::{THEMES, colors, parse, write};
 use nuvio::{finder, startup};
 use slint::winit_030::WinitWindowAccessor;
@@ -40,7 +40,8 @@ impl Core {
         self.ui.set_pure_black(s.black);
         self.ui.set_top_nav(s.top_bar);
         self.ui.set_to_tray(s.tray);
-        self.ui.set_discord(!s.no_discord);
+        self.ui.set_discord(if s.no_discord { 2 } else { s.discord_no_titles as i32 });
+        self.ui.set_discord_no_browsing(s.discord_no_browsing);
         self.ui.set_with_windows(startup::with_windows());
     }
 
@@ -95,6 +96,8 @@ impl Core {
         match what {
             "black" => self.state.black = on,
             "discord" => self.state.no_discord = !on,
+            "discord-titles" => self.state.discord_no_titles = !on,
+            "discord-browsing" => self.state.discord_no_browsing = !on,
             "topbar" => self.state.top_bar = on,
             "tray" => {
                 self.state.tray = on;
@@ -122,7 +125,7 @@ impl Core {
     }
 
     fn show_presence(&mut self) {
-        let share = !self.state.no_discord && !self.hidden && !self.ui.get_pin_cover();
+        let share = !self.state.no_discord && !self.hidden && !self.ui.get_pin_cover() && !(self.state.discord_no_browsing && self.ui.get_page() != Page::Player);
         let now = share.then(|| self.doing());
         self.presence.send_if_modified(|old| {
             let same = match (&*old, &now) {
@@ -145,16 +148,18 @@ impl Core {
             Page::Streams => listed,
             _ => None,
         };
-        if let Some((m, state)) = title {
-            return Activity { state, image: public_poster(&m.id, m.poster.as_deref()), ..plain(format!("Looking at {}", m.name)) };
+        let private = |id: &str| self.state.discord_no_titles || self.state.discord_hidden.contains(id);
+        if let Some((m, state)) = title.filter(|(m, _)| !private(&m.id)) {
+            return Activity { state, image: public_poster(&m.id, m.poster.as_deref()), link: public_page(&m.id), ..plain(format!("Looking at {}", m.name)) };
         }
         match page {
-            Page::Player => self.playing().unwrap_or_else(|| plain("Watching something".into())),
+            Page::Player => self.playing(self.target.as_ref().is_some_and(|t| private(&t.meta.id))).unwrap_or_else(|| plain("Watching something".into())),
             Page::Search => plain("Searching for something to watch".into()),
             Page::Library => plain("Browsing their library".into()),
             Page::Settings => plain("Changing settings".into()),
             Page::Downloads => plain("Browsing their downloads".into()),
             Page::Calendar => plain("Checking upcoming episodes".into()),
+            Page::Grid | Page::Folder | Page::Person if self.state.discord_no_titles => plain("Browsing movies and shows".into()),
             Page::Grid => plain(format!("Browsing {}", self.ui.get_grid_title())),
             Page::Folder => plain(format!("Browsing {}", self.ui.get_folder_title())),
             Page::Person => plain(self.person.as_ref().map_or_else(|| "Browsing movies and shows".into(), |p| format!("Looking at {}", p.1))),

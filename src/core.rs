@@ -132,6 +132,7 @@ pub enum Action {
     MarkTitle(Meta, bool),
     Mark(Rc<Meta>, Vec<Video>, bool),
     Dismiss(String),
+    HideOnDiscord(String, bool),
     Play(usize),
     Download(Stream),
     PlayIn(Stream, Option<PathBuf>),
@@ -1558,6 +1559,15 @@ impl Core {
         [save, mark]
     }
 
+    fn discord_choice(&self, id: &str) -> Option<Choice> {
+        if self.state.no_discord || self.state.discord_no_titles {
+            return None;
+        }
+        let hide = !self.state.discord_hidden.contains(id);
+        let (icon, text) = if hide { ("eye-off", "Hide from Discord") } else { ("eye", "Show on Discord") };
+        Some((icon, text.into(), Action::HideOnDiscord(id.into(), hide)))
+    }
+
     pub fn hover_title(&mut self, p: Poster) {
         let Some(mut meta) = self.shown_meta(&p) else { return };
         if let Some(full) = self.known_meta(&meta.kind, &meta.id) {
@@ -1603,7 +1613,7 @@ impl Core {
         self.ui.global::<Menu>().set_saved(saved && self.ui.get_page() != Page::Library);
         let note = meta.release_info.clone().filter(|r| !r.is_empty()).unwrap_or_else(|| kind_name(&meta.kind));
         let own = home::own_poster(&self.poster_source, &meta.id, &meta.kind, false);
-        self.open_menu(&meta.name, &note, own.into_iter().chain(meta.poster.clone()).collect(), false, self.title_choices(&meta).into());
+        self.open_menu(&meta.name, &note, own.into_iter().chain(meta.poster.clone()).collect(), false, self.title_choices(&meta).into_iter().chain(self.discord_choice(&meta.id)).collect());
     }
 
     pub fn continue_menu(&mut self, item: Poster) {
@@ -1618,6 +1628,7 @@ impl Core {
                 choices.push(("check-circle", "Mark as watched".into(), Action::Mark(meta.clone(), video.into_iter().collect(), true)));
             }
         }
+        choices.extend(self.discord_choice(&shown.id));
         choices.push(("delete", "Remove".into(), Action::Dismiss(shown.id.clone())));
         self.ui.global::<Menu>().set_watched(false);
         self.ui.global::<Menu>().set_saved(false);
@@ -1691,6 +1702,13 @@ impl Core {
                     self.grid.remove(i);
                 }
                 self.save_title(m);
+            }
+            Action::HideOnDiscord(id, hide) => {
+                match hide {
+                    true => self.state.discord_hidden.insert(id),
+                    false => self.state.discord_hidden.remove(&id),
+                };
+                return self.save();
             }
             Action::Dismiss(id) => {
                 self.change(|s| s.dismiss(id, now_ms()));

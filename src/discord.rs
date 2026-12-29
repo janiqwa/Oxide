@@ -7,7 +7,8 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::{sleep, timeout};
 
 const APP: &str = "1583224235155914804";
-const LOGO: &str = "https://raw.githubusercontent.com/janiqwa/Oxide/main/ui/img/icon.png";
+const IMAGES: &str = "https://raw.githubusercontent.com/janiqwa/Oxide/main/ui/img";
+const HOME: &str = "https://github.com/janiqwa/Oxide";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Activity {
@@ -15,6 +16,8 @@ pub struct Activity {
     pub details: String,
     pub state: String,
     pub image: Option<String>,
+    pub link: Option<String>,
+    pub paused: Option<bool>,
     pub times: Option<(i64, i64)>,
 }
 
@@ -39,7 +42,15 @@ impl Activity {
         }
         if !plain {
             v["status_display_type"] = json!(if self.watching { 2 } else { 0 });
-            v["assets"] = json!({ "large_image": self.image.as_deref().unwrap_or(LOGO), "large_text": "Oxide" });
+            v["assets"] = json!({ "large_image": self.image.clone().unwrap_or_else(|| format!("{IMAGES}/icon.png")), "large_text": "Oxide" });
+            if let Some(paused) = self.paused {
+                v["assets"]["small_image"] = json!(format!("{IMAGES}/discord-{}.png", if paused { "pause" } else { "play" }));
+                v["assets"]["small_text"] = json!(if paused { "Paused" } else { "Playing" });
+            }
+            if let Some(link) = &self.link {
+                v["details_url"] = json!(link);
+            }
+            v["buttons"] = json!([{ "label": "Get Oxide", "url": HOME }]);
         }
         v
     }
@@ -60,8 +71,16 @@ fn fit(text: &str) -> Option<String> {
     Some(format!("{out:<2}"))
 }
 
+fn on_imdb(id: &str) -> bool {
+    id.strip_prefix("tt").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+pub fn public_page(id: &str) -> Option<String> {
+    on_imdb(id).then(|| format!("https://www.imdb.com/title/{id}/"))
+}
+
 pub fn public_poster(id: &str, poster: Option<&str>) -> Option<String> {
-    if id.starts_with("tt") && id.len() > 2 && id[2..].bytes().all(|b| b.is_ascii_digit()) {
+    if on_imdb(id) {
         return Some(format!("https://images.metahub.space/poster/medium/{id}/img"));
     }
     poster.filter(|p| p.starts_with("https://image.tmdb.org/") && p.len() <= 256).map(Into::into)
@@ -180,6 +199,7 @@ mod tests {
         assert_eq!(public_poster("tt0903747", Some("https://x.com/secret-key/p.jpg")).unwrap(), "https://images.metahub.space/poster/medium/tt0903747/img");
         assert_eq!(public_poster("kitsu:1", Some("https://x.com/secret-key/p.jpg")), None);
         assert_eq!(public_poster("tt/../x", None), None);
+        assert_eq!((public_page("tt1").unwrap().as_str(), public_page("kitsu:1"), public_page("tt")), ("https://www.imdb.com/title/tt1/", None, None));
         assert!(public_poster("tmdb:1", Some("https://image.tmdb.org/t/p/w500/a.jpg")).is_some());
     }
 
@@ -188,6 +208,14 @@ mod tests {
         let a = |at| Activity { details: "Dune".into(), times: Some((at, at + 100)), ..Default::default() };
         assert!(a(10).same(&a(12)) && !a(10).same(&a(20)));
         assert!(!a(10).same(&Activity { times: None, ..a(10) }));
+    }
+
+    #[test]
+    fn the_plain_version_drops_the_extras() {
+        let a = Activity { watching: true, details: "Dune".into(), link: public_page("tt1"), paused: Some(true), ..Default::default() };
+        let (full, plain) = (a.json(false), a.json(true));
+        assert_eq!((&full["details_url"], &full["assets"]["small_text"]), (&json!("https://www.imdb.com/title/tt1/"), &json!("Paused")));
+        assert_eq!(plain, json!({ "type": 3, "details": "Dune" }));
     }
 
     async fn next(pipe: &mut NamedPipeServer) -> Value {

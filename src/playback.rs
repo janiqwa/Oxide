@@ -2,7 +2,7 @@ use crate::core::{Core, Slot, Target, now_ms, post, season_name, seasons_of};
 use crate::{App, Episode, Page, TrackRow, TuneRow};
 use anyhow::{Result, anyhow};
 use nuvio::anime;
-use nuvio::discord::{Activity, public_poster};
+use nuvio::discord::{Activity, public_page, public_poster};
 use nuvio::engine::Engine;
 use nuvio::outside;
 use nuvio::player::{Command, Media, Mpv, Remote, Renderer, Snapshot, Track};
@@ -541,7 +541,7 @@ impl Core {
         self.ui.set_player_error("".into());
     }
 
-    pub fn playing(&self) -> Option<Activity> {
+    pub fn playing(&self, private: bool) -> Option<Activity> {
         let (t, now) = (self.target.as_ref()?, &self.player.as_ref()?.snapshot);
         let episode = t.episode();
         let doing = match now {
@@ -549,15 +549,18 @@ impl Core {
             s if s.paused => format!("Paused at {} of {}", time(s.position), time(s.duration)),
             _ => "Playing".to_string(),
         };
-        let state = if episode.is_empty() { doing } else { format!("{doing}, {episode}") };
+        let state = if episode.is_empty() || private { doing } else { format!("{doing}, {episode}") };
         let speed = tune::settings(&self.state.tunes).iter().find(|s| s.0 == "speed").and_then(|s| s.1.parse().ok()).unwrap_or(1.0);
         let start = now_ms() / 1000 - (now.position / speed) as i64;
         let playing = now.loaded && !now.paused && !now.buffering && now.duration > 0.0;
+        let shown = Some(&t.meta).filter(|_| !private);
         Some(Activity {
             watching: true,
-            details: t.meta.name.clone(),
+            details: shown.map_or_else(|| if t.meta.kind == "movie" { "A movie" } else { "A show" }.into(), |m| m.name.clone()),
             state,
-            image: public_poster(&t.meta.id, t.meta.poster.as_deref()),
+            image: shown.and_then(|m| public_poster(&m.id, m.poster.as_deref())),
+            link: shown.and_then(|m| public_page(&m.id)),
+            paused: now.loaded.then_some(now.paused),
             times: playing.then(|| (start, start + (now.duration / speed) as i64)),
         })
     }
