@@ -1,8 +1,9 @@
 import { ListView, ScrollView } from "std-widgets.slint";
 import { SettingHit, ThemeColor, Find, Wordmark, Art, Fade, Sheet, TopBar, TopShade, TitleBar, Poster, FeedRow, Episode, Season, SeasonCard, StreamRow, Tag, StreamList, HoverCard, Hover, DownloadRow, TrackRow, TuneRow, Pick, PickRow, DebridRow, CollectionRow, CollectionForm, HomeLine, DayCell, AirRow, AddonRow, ProviderForm, Details, CastRow, TrailerRow, FactRow, RatingRow, PersonView, FeedLine, Hero, Page, Theme, Icon, Spinner, Round, Btn, Pill, Chip, Dropdown, Field, Toggle, Range, Imdb, Feed, Grid, Sidebar, Menu, MenuItem } from "parts.slint";
 import { ActionMenu } from "menu.slint";
+import { Together, PartyMember, ChatRow, PartyPanel, PartyNote, PartyButton } from "party.slint";
 
-export { SettingHit, ThemeColor, Find, Poster, FeedRow, Episode, Season, StreamRow, Tag, DownloadRow, TrackRow, TuneRow, Pick, PickRow, DebridRow, CollectionRow, CollectionForm, HomeLine, DayCell, AirRow, AddonRow, ProviderForm, Details, CastRow, TrailerRow, FactRow, RatingRow, PersonView, Hero, Page, Menu, MenuItem, Hover, Theme }
+export { SettingHit, ThemeColor, Find, Poster, FeedRow, Episode, Season, StreamRow, Tag, DownloadRow, TrackRow, TuneRow, Pick, PickRow, DebridRow, CollectionRow, CollectionForm, HomeLine, DayCell, AirRow, AddonRow, ProviderForm, Details, CastRow, TrailerRow, FactRow, RatingRow, PersonView, Hero, Page, Menu, MenuItem, Hover, Theme, Together, PartyMember, ChatRow }
 
 component Big inherits Text {
     color: Theme.text;
@@ -1374,6 +1375,12 @@ export component App inherits Window {
                             }
                         }
                         if account-error != "" : Note { text: account-error; color: #ff7a9c; }
+                        if signed-in : Panel {
+                            Setting {
+                                icon: @image-url("img/group.svg"); title: "Watch party"; detail: Together.active ? Together.title : "Join a friend with their 6-character code. To start one, play something and click the people button."; last: true;
+                                Mid { Btn { text: Together.active ? "Open" : "Join"; clicked => { Together.open = true; } } }
+                            }
+                        }
                         Panel {
                             Setting {
                                 icon: @image-url("img/download.svg"); title: "Copy from Stremio"; detail: stremio != "" ? stremio : "Your addons, library, watch positions and watched episodes. You don't need a Nuvio account, and Stremio isn't changed."; last: true;
@@ -1953,7 +1960,7 @@ export component App inherits Window {
         note-timer := Timer { interval: 1.4s; running: noted; triggered => { noted = false; skipped = 0; } }
         function say(text: string) { note = text; noted = true; note-timer.restart(); }
         function louder(to: float) { skipped = 0; root.set-volume(to); say(round(to) == 0 ? "Muted" : "Volume " + round(to) + "%"); }
-        function jump(by: int) { skipped = (skipped > 0) == (by > 0) ? skipped + by : by; root.skip(by); say((skipped > 0 ? "+" : "") + skipped + "s"); }
+        function jump(by: int) { skipped = (skipped > 0) == (by > 0) ? skipped + by : by; root.skip(by); if by > 0 && Together.held && Together.gap == "" { return; } say((skipped > 0 ? "+" : "") + skipped + "s"); }
         init => { root.at-rest = false; self.focus(); }
         key-pressed(e) => {
             idle = 0;
@@ -2064,6 +2071,7 @@ export component App inherits Window {
                 Control { icon: @image-url("img/audio.svg"); clicked => { panel = 2; } }
                 Control { icon: @image-url("img/source.svg"); clicked => { root.show-sources(); panel = 3; } }
                 if has-episodes : Control { icon: @image-url("img/episodes.svg"); clicked => { root.show-episodes(); panel = 5; } }
+                Control { icon: @image-url("img/group.svg"); clicked => { panel = 7; } }
                 Control { icon: @image-url("img/settings.svg"); clicked => { panel = 4; } }
                 Rectangle { horizontal-stretch: 1; }
                 Control { icon: volume == 0 ? @image-url("img/volume-muted.svg") : @image-url("img/volume.svg"); clicked => { louder(volume == 0 ? 100 : 0); } }
@@ -2140,6 +2148,8 @@ export component App inherits Window {
             controls: shown;
             clicked => { root.skip-part-now(); }
         }
+        if (Together.gap != "" || Together.waiting != "") && !pip : PartyNote { y: 96 * Theme.u + self.rise; }
+        if panel == 7 : PartyPanel { can-start: !player-loading && player-error == ""; closed => { panel = 0; keys.focus(); } }
         if panel == 5 : TouchArea {
             property <float> p: 0;
             animate p { duration: 280ms; easing: cubic-bezier(0.2, 0, 0, 1); }
@@ -2461,6 +2471,9 @@ export component App inherits Window {
             }
         }
     }
+
+    if Together.active && browsing && !Together.open && toast == "" : PartyButton { x: parent.width - self.width - 28 * Theme.u; y: parent.height - self.height - 24 * Theme.u; }
+    if Together.open && page != Page.player : PartyPanel { closed => { Together.open = false; } }
 
     if Hover.shown : HoverCard { least: bar + (top-nav ? 78 : 16) * Theme.u; open(item) => { root.open(item); } }
     if Menu.shown : ActionMenu { width: 100%; height: 100%; }

@@ -1,6 +1,6 @@
 use crate::core::{Core, post, with};
 use crate::{Page, SettingHit, Theme, ThemeColor, Tray};
-use nuvio::discord::{self, Activity, public_page, public_poster};
+use nuvio::discord::{self, Activity, Lobby, public_page, public_poster};
 use nuvio::theme::{THEMES, colors, parse, write};
 use nuvio::{finder, startup};
 use slint::winit_030::WinitWindowAccessor;
@@ -115,7 +115,15 @@ impl Core {
     }
 
     pub fn watch_presence(&self) {
-        self.rt.spawn(discord::share(self.presence.subscribe()));
+        if std::env::var_os("NUVIO_RS_DATA").is_none() {
+            let _ = startup::open_from_discord(discord::APP);
+        }
+        self.rt.spawn(discord::share(self.presence.subscribe(), |code| {
+            let _ = slint::invoke_from_event_loop(move || {
+                open_window();
+                with(|c| c.join_from_discord(&code));
+            });
+        }));
         self.rt.spawn(async {
             loop {
                 post(Core::show_presence);
@@ -126,7 +134,10 @@ impl Core {
 
     fn show_presence(&mut self) {
         let share = !self.state.no_discord && !self.hidden && !self.ui.get_pin_cover() && !(self.state.discord_no_browsing && self.ui.get_page() != Page::Player);
-        let now = share.then(|| self.doing());
+        let now = share.then(|| {
+            let party = self.party.as_ref().filter(|t| !self.state.discord_no_titles && !self.state.discord_hidden.contains(&t.party.media.meta_id));
+            Activity { party: party.map(|t| Lobby { id: t.party.id.clone(), code: t.party.code.clone(), size: t.party.members.len(), max: t.party.max }), ..self.doing() }
+        });
         self.presence.send_if_modified(|old| {
             let same = match (&*old, &now) {
                 (Some(a), Some(b)) => a.same(b),

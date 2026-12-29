@@ -12,6 +12,7 @@ pub mod images;
 pub mod import;
 pub mod json;
 pub mod outside;
+pub mod party;
 pub mod pick;
 pub mod player;
 pub mod ratings;

@@ -3,6 +3,7 @@ use crate::home::{self, CONTINUE, UPCOMING};
 use crate::schedule::{short_date, today};
 use crate::screen::Before;
 use crate::sources::Picking;
+use crate::together::Together;
 use crate::{AddonRow, AirRow, HomeLine, App, CastRow, TrailerRow, ProviderForm, Details, Episode, FeedRow, Hero, Hover, Menu, MenuItem, Page, Poster, Season, folder, offline, playback};
 use anyhow::{Result, anyhow};
 use crate::editor::Draft;
@@ -161,7 +162,9 @@ pub struct Core {
     pub offline: offline::Offline,
     pub start_id: Arc<AtomicU64>,
     images: Images,
-    account: Option<Arc<Account>>,
+    pub account: Option<Arc<Account>>,
+    pub party: Option<Together>,
+    pub joining: Option<String>,
     pub client_id: String,
     pub unlocked: HashSet<i64>,
     pub pin_for: Option<i64>,
@@ -170,7 +173,7 @@ pub struct Core {
     pub syncing: bool,
     pub sync_after: bool,
     pub flushed_at: i64,
-    profiles: Vec<Profile>,
+    pub profiles: Vec<Profile>,
     pub home: Feed,
     results: Feed,
     history: Vec<Stop>,
@@ -271,7 +274,7 @@ fn runtime(text: &str) -> String {
     }
 }
 
-fn hex(color: &str) -> Color {
+pub fn hex(color: &str) -> Color {
     let n = u32::from_str_radix(color.trim_start_matches('#').get(..6).unwrap_or(""), 16).unwrap_or(0x1e88e5);
     Color::from_argb_encoded(0xff00_0000 | n)
 }
@@ -417,6 +420,8 @@ impl Core {
             offline: Default::default(),
             start_id: Arc::default(),
             account: None,
+            party: None,
+            joining: None,
             client_id: format!("oxide-{:016x}{:016x}", RandomState::new().hash_one(0), RandomState::new().hash_one(1)),
             unlocked: HashSet::new(),
             pin_for: None,
@@ -2200,6 +2205,7 @@ impl Core {
                             c.change(|s| s.locked = chosen.locked);
                             c.sync();
                         }
+                        c.join_waiting();
                     }
                     Err(e) => c.sync_failed(e),
                 }
@@ -2216,6 +2222,9 @@ impl Core {
             Err(e) => e.to_string(),
         };
         self.ui.set_account_error(text.into());
+        if self.joining.take().is_some() {
+            self.party_failed("network");
+        }
     }
 
     fn forget_login(&mut self) {
@@ -2315,12 +2324,13 @@ impl Core {
             self.toast(format!("Couldn't switch profile: {e}"));
             return false;
         }
-        let (email, tray) = (self.state.email.clone(), self.state.tray);
+        let (email, tray, device) = (self.state.email.clone(), self.state.tray, self.state.device.clone());
         self.state = if index == self.state.profile { State::fresh() } else { State::load(&to) };
         self.state.profile = index;
         self.draft = None;
         self.state.email = email;
         self.state.tray = tray;
+        self.state.device = device;
         self.recover_downloads();
         self.home.lines.clear();
         self.metas.clear();
@@ -2499,6 +2509,7 @@ impl Core {
         self.pin_for = None;
         self.ui.set_ask_pin(false);
         self.ui.set_pin_cover(false);
+        post(Core::join_waiting);
     }
 
     pub fn cancel_pin(&mut self) {
@@ -2552,5 +2563,6 @@ impl Core {
         self.stop_playback();
         self.save();
         let _ = self.ui.hide();
+        self.leave_before_quitting();
     }
 }

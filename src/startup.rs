@@ -61,6 +61,18 @@ pub fn set_with_windows(on: bool) -> Result<()> {
     unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, RUN, NAME, REG_SZ.0, Some(text.as_ptr().cast()), text.len() as u32 * 2) }.ok()
 }
 
+pub fn open_from_discord(app: &str) -> Result<()> {
+    let Ok(exe) = std::env::current_exe() else { return Ok(()) };
+    let key = format!("Software\\Classes\\discord-{app}");
+    let set = |key: &str, name: PCWSTR, value: &str| {
+        let text: Vec<u16> = value.encode_utf16().chain([0]).collect();
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(key), name, REG_SZ.0, Some(text.as_ptr().cast()), text.len() as u32 * 2) }.ok()
+    };
+    set(&key, PCWSTR::null(), "URL:Oxide")?;
+    set(&key, w!("URL Protocol"), "")?;
+    set(&format!("{key}\\shell\\open\\command"), PCWSTR::null(), &format!("\"{}\"", exe.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

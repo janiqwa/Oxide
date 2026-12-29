@@ -14,6 +14,7 @@ mod playback;
 mod schedule;
 mod screen;
 mod sources;
+mod together;
 mod transfer;
 
 use crate::core::{Core, with};
@@ -64,6 +65,7 @@ fn main() -> anyhow::Result<()> {
 
 fn wire(ui: &App) {
     general::connect(ui);
+    together::connect(ui);
     screen::connect(ui);
     ui.on_nav(|p| with(|c| c.nav(p)));
     ui.on_back(|| with(Core::back));

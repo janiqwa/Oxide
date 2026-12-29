@@ -51,6 +51,7 @@ Oxide has fewer features, which is part of the difference.
 - Seven color themes or a color you pick, and a pure black background
 - Close to the tray, start with Windows, and a search box in Settings
 - Discord status that shows what you're browsing, watching or have paused (hide titles or turn it off in Settings, General)
+- Watch parties: start one from the people button in the player and share the 6-character code. Everyone plays from their own source and stays in sync, with a chat. Needs a Nuvio account. Friends can also join from your Discord status
 - An update bar when a new version is out. It downloads, checks and installs the update
 - Import from the Nuvio app on the same PC
 - Copy your addons, library, watch positions and watched episodes from Stremio. No Nuvio account needed. If you sign in to Nuvio later, what you have on the PC is added to your account
@@ -60,7 +61,7 @@ Oxide has fewer features, which is part of the difference.
 - Sync covers your addons, collections, Home rows, library, watched marks and progress. The other Home options stay on this PC. You can turn off sending for a profile in Settings. Oxide saves a backup of a profile before it first sends anything. Restoring a backup only puts back what's missing.
 - Cast pages, similar titles and film series come from TMDB and need your own TMDB key. Without one you still see the cast, trailers and basic details.
 - Collections can use lists from your addons and from TMDB. Lists from TMDB need your own TMDB key, and Trakt lists don't load.
-- No Trakt, Simkl, watch parties, or plugins.
+- No Trakt, Simkl, or plugins.
 - Subtitle sync covers a fixed shift and a different frame rate. It can't fix subtitles made for a different cut.
 - Usenet works for streams that come from an addon. Searching your own indexers isn't in yet.
 - Torrents are off until you allow them or connect a debrid account. Downloads of torrents always connect directly.

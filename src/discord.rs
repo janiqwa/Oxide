@@ -6,9 +6,17 @@ use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
 use tokio::sync::{mpsc, watch};
 use tokio::time::{sleep, timeout};
 
-const APP: &str = "1583224235155914804";
+pub const APP: &str = "1583224235155914804";
 const IMAGES: &str = "https://raw.githubusercontent.com/janiqwa/Oxide/main/ui/img";
 const HOME: &str = "https://github.com/janiqwa/Oxide";
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lobby {
+    pub id: String,
+    pub code: String,
+    pub size: usize,
+    pub max: usize,
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Activity {
@@ -19,6 +27,7 @@ pub struct Activity {
     pub link: Option<String>,
     pub paused: Option<bool>,
     pub times: Option<(i64, i64)>,
+    pub party: Option<Lobby>,
 }
 
 impl Activity {
@@ -50,7 +59,13 @@ impl Activity {
             if let Some(link) = &self.link {
                 v["details_url"] = json!(link);
             }
-            v["buttons"] = json!([{ "label": "Get Oxide", "url": HOME }]);
+            match &self.party {
+                Some(p) => {
+                    v["party"] = json!({ "id": p.id, "size": [p.size.max(1), p.max.max(p.size)] });
+                    v["secrets"] = json!({ "join": p.code });
+                }
+                None => v["buttons"] = json!([{ "label": "Get Oxide", "url": HOME }]),
+            }
         }
         v
     }
@@ -90,13 +105,13 @@ fn pipe() -> String {
     std::env::var("NUVIO_RS_DISCORD").ok().filter(|_| cfg!(debug_assertions)).unwrap_or_else(|| r"\\.\pipe\discord-ipc-".into())
 }
 
-pub async fn share(wanted: watch::Receiver<Option<Activity>>) {
-    run(APP, pipe(), wanted).await;
+pub async fn share(wanted: watch::Receiver<Option<Activity>>, join: impl Fn(String) + Sync) {
+    run(APP, pipe(), wanted, &join).await;
 }
 
-async fn run(app: &str, pipe: String, mut wanted: watch::Receiver<Option<Activity>>) {
+async fn run(app: &str, pipe: String, mut wanted: watch::Receiver<Option<Activity>>, join: &(impl Fn(String) + Sync)) {
     while wanted.wait_for(Option::is_some).await.is_ok() {
-        let _ = publish(app, &pipe, &mut wanted).await;
+        let _ = publish(app, &pipe, &mut wanted, join).await;
         if wanted.borrow().is_some() {
             sleep(Duration::from_secs(15)).await;
         }
@@ -127,9 +142,14 @@ async fn read(from: &mut (impl AsyncRead + Unpin)) -> Result<(u32, Value)> {
     Ok((op, serde_json::from_slice(&body)?))
 }
 
-async fn hear(inbox: &mut mpsc::Receiver<(u32, Value)>, to: &mut (impl AsyncWrite + Unpin)) -> Result<Value> {
+async fn hear(inbox: &mut mpsc::Receiver<(u32, Value)>, to: &mut (impl AsyncWrite + Unpin), join: &(impl Fn(String) + Sync)) -> Result<Value> {
     loop {
         match inbox.recv().await {
+            Some((1, v)) if v["cmd"] == "DISPATCH" && v["evt"] == "ACTIVITY_JOIN" => {
+                if let Some(code) = v["data"]["secret"].as_str() {
+                    join(code.to_string());
+                }
+            }
             Some((1, v)) => return Ok(v),
             Some((3, v)) => write(to, 4, &v).await?,
             Some((4, _)) => {}
@@ -138,7 +158,7 @@ async fn hear(inbox: &mut mpsc::Receiver<(u32, Value)>, to: &mut (impl AsyncWrit
     }
 }
 
-async fn publish(app: &str, pipe: &str, wanted: &mut watch::Receiver<Option<Activity>>) -> Result<()> {
+async fn publish(app: &str, pipe: &str, wanted: &mut watch::Receiver<Option<Activity>>, join: &(impl Fn(String) + Sync)) -> Result<()> {
     let (mut from, mut to) = tokio::io::split(open(pipe)?);
     let (tell, mut inbox) = mpsc::channel(8);
     let reader = tokio::spawn(async move {
@@ -151,7 +171,9 @@ async fn publish(app: &str, pipe: &str, wanted: &mut watch::Receiver<Option<Acti
     let got = async {
         let wait = Duration::from_secs(10);
         write(&mut to, 0, &json!({ "v": 1, "client_id": app })).await?;
-        timeout(wait, hear(&mut inbox, &mut to)).await??;
+        timeout(wait, hear(&mut inbox, &mut to, join)).await??;
+        write(&mut to, 1, &json!({ "cmd": "SUBSCRIBE", "evt": "ACTIVITY_JOIN", "nonce": "join" })).await?;
+        timeout(wait, hear(&mut inbox, &mut to, join)).await??;
         let mut count = 0;
         loop {
             let now = wanted.borrow_and_update().clone();
@@ -159,7 +181,7 @@ async fn publish(app: &str, pipe: &str, wanted: &mut watch::Receiver<Option<Acti
                 count += 1;
                 let activity = now.as_ref().map(|a| a.json(plain));
                 write(&mut to, 1, &json!({ "cmd": "SET_ACTIVITY", "args": { "pid": std::process::id(), "activity": activity }, "nonce": count.to_string() })).await?;
-                if timeout(wait, hear(&mut inbox, &mut to)).await??["evt"] != "ERROR" {
+                if timeout(wait, hear(&mut inbox, &mut to, join)).await??["evt"] != "ERROR" {
                     break;
                 }
             }
@@ -170,7 +192,7 @@ async fn publish(app: &str, pipe: &str, wanted: &mut watch::Receiver<Option<Acti
             loop {
                 tokio::select! {
                     changed = wanted.changed() => break changed?,
-                    heard = hear(&mut inbox, &mut to) => { heard?; }
+                    heard = hear(&mut inbox, &mut to, join) => { heard?; }
                 }
             }
         }
@@ -226,14 +248,22 @@ mod tests {
     async fn talks_to_discord() {
         let pipe = format!(r"\\.\pipe\oxide-test-{}-", std::process::id());
         let mut server = ServerOptions::new().create(format!("{pipe}0")).unwrap();
-        let (tell, wanted) = watch::channel(Some(Activity { watching: true, details: "Dune".into(), ..Default::default() }));
-        tokio::spawn(run("42", pipe, wanted));
+        let lobby = Lobby { id: "p".into(), code: "ABC234".into(), size: 1, max: 3 };
+        let (tell, wanted) = watch::channel(Some(Activity { watching: true, details: "Dune".into(), party: Some(lobby), ..Default::default() }));
+        let (joined, mut code) = mpsc::unbounded_channel();
+        tokio::spawn(async move { run("42", pipe, wanted, &|c| joined.send(c).unwrap()).await });
         server.connect().await.unwrap();
         assert_eq!(next(&mut server).await["client_id"], "42");
-        write(&mut server, 1, &json!({ "evt": "READY" })).await.unwrap();
+        write(&mut server, 1, &json!({ "cmd": "DISPATCH", "evt": "READY" })).await.unwrap();
+        assert_eq!(next(&mut server).await["evt"], "ACTIVITY_JOIN");
+        write(&mut server, 1, &json!({ "cmd": "SUBSCRIBE", "evt": null })).await.unwrap();
         let first = next(&mut server).await;
         assert_eq!((&first["cmd"], &first["args"]["activity"]["details"]), (&json!("SET_ACTIVITY"), &json!("Dune")));
         assert!(first["args"]["activity"]["assets"].is_object());
+        assert_eq!((&first["args"]["activity"]["secrets"]["join"], &first["args"]["activity"]["party"]["size"]), (&json!("ABC234"), &json!([1, 3])));
+        assert!(first["args"]["activity"]["buttons"].is_null());
+        write(&mut server, 1, &json!({ "cmd": "DISPATCH", "evt": "ACTIVITY_JOIN", "data": { "secret": "XYZ789" } })).await.unwrap();
+        assert_eq!(code.recv().await.unwrap(), "XYZ789");
         write(&mut server, 1, &json!({ "evt": "ERROR" })).await.unwrap();
         assert!(next(&mut server).await["args"]["activity"]["assets"].is_null());
         write(&mut server, 1, &json!({ "evt": null })).await.unwrap();

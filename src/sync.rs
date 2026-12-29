@@ -2,8 +2,10 @@ use crate::json::{flag, int, list, text};
 use crate::store::{Change, Entry, HomeRow, Progress, watched_key};
 use crate::addon::{Meta, normalize_url};
 use crate::collections;
+use crate::party::socket;
 use anyhow::{Result, anyhow, bail};
 use reqwest::{Method, StatusCode};
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use tokio::sync::Mutex;
@@ -123,6 +125,7 @@ pub struct Account {
     base: String,
     key: String,
     tokens: Mutex<Tokens>,
+    pub parties: bool,
     on_refresh: Box<dyn Fn(&str) + Send + Sync>,
 }
 
@@ -136,6 +139,17 @@ impl std::fmt::Display for SignInNeeded {
 }
 
 impl std::error::Error for SignInNeeded {}
+
+#[derive(Debug)]
+struct NoSuchCall;
+
+impl std::fmt::Display for NoSuchCall {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("the Nuvio server doesn't know this request")
+    }
+}
+
+impl std::error::Error for NoSuchCall {}
 
 impl Account {
     pub async fn connect(http: reqwest::Client, server: &str, on_refresh: impl Fn(&str) + Send + Sync + 'static) -> Result<Self> {
@@ -154,6 +168,7 @@ impl Account {
             base: base.trim_end_matches('/').to_string(),
             key,
             tokens: Mutex::default(),
+            parties: doc.get("capabilities").is_some_and(|c| flag(c, "watch_party")),
             on_refresh: Box::new(on_refresh),
         })
     }
@@ -215,13 +230,30 @@ impl Account {
                 used = tokens.access.clone();
                 continue;
             }
-            if !res.status().is_success() {
-                bail!("Nuvio sync failed (HTTP {})", res.status().as_u16());
-            }
+            let status = res.status();
             let body = res.bytes().await?;
+            if !status.is_success() {
+                if serde_json::from_slice::<Value>(&body).is_ok_and(|v| v["code"] == "PGRST202") {
+                    return Err(NoSuchCall.into());
+                }
+                bail!("Nuvio sync failed (HTTP {})", status.as_u16());
+            }
             return Ok(if body.is_empty() { Value::Null } else { serde_json::from_slice(&body)? });
         }
         Err(SignInNeeded.into())
+    }
+
+    pub async fn party<T: DeserializeOwned>(&self, name: &str, mut body: Value) -> Result<T> {
+        let path = format!("rpc/watch_party_{name}");
+        let mut got = self.call(Method::POST, &path, Some(&body)).await;
+        if got.as_ref().is_err_and(|e| e.is::<NoSuchCall>()) && body.as_object_mut().is_some_and(|b| b.remove("p_profile_index").is_some()) {
+            got = self.call(Method::POST, &path, Some(&body)).await;
+        }
+        Ok(serde_json::from_value(got?)?)
+    }
+
+    pub async fn live(&self) -> (String, String) {
+        (socket(&self.base, &self.key), self.tokens.lock().await.access.clone())
     }
 
     async fn pull_rpc(&self, name: &str, body: Value) -> Result<Vec<Value>> {

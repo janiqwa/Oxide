@@ -150,6 +150,7 @@ pub struct State {
     pub discord_no_titles: bool,
     pub discord_no_browsing: bool,
     pub discord_hidden: HashSet<String>,
+    pub device: String,
     pub hide_type: bool,
     pub no_hover: bool,
     pub season_text: bool,

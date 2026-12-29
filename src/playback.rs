@@ -17,7 +17,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 thread_local! {
     static MPV: RefCell<Option<Arc<Mpv>>> = const { RefCell::new(None) };
@@ -35,16 +35,16 @@ fn keep_awake(on: bool) {
 }
 
 pub struct Session {
-    remote: Remote,
+    pub remote: Remote,
     pub stream: Option<Stream>,
     pending: Option<Media>,
-    snapshot: Snapshot,
+    pub snapshot: Snapshot,
     lines: Vec<f64>,
     heard: f64,
     subtitles: Vec<Subtitle>,
     picked_subtitle: Option<usize>,
     tongue: Option<String>,
-    media: Media,
+    pub media: Media,
     delay: f64,
     speed: f64,
     audio_delay: f64,
@@ -150,7 +150,7 @@ pub fn detach() {
     MPV.set(None);
 }
 
-fn time(s: f64) -> String {
+pub fn time(s: f64) -> String {
     let s = s.max(0.0) as i64;
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
@@ -235,14 +235,14 @@ impl Core {
         Ok(self.player.as_mut().unwrap())
     }
 
-    fn send(&self, cmd: Command) {
+    pub fn send(&self, cmd: Command) {
         if let Some(p) = &self.player {
             p.remote.send(cmd);
         }
     }
 
     pub fn play(&mut self, stream: Stream) {
-        let player = Some(PathBuf::from(&self.state.outside)).filter(|p| p.is_file());
+        let player = Some(PathBuf::from(&self.state.outside)).filter(|p| p.is_file() && self.party.is_none());
         self.play_with(stream, player);
     }
 
@@ -297,6 +297,7 @@ impl Core {
         self.draw_next();
         self.ui.set_has_next(self.following().is_some());
         self.go(Page::Player);
+        self.party_playing();
         keep_awake(true);
         ACTIVE.set(true);
         self.time_subtitles(0.0, 1.0);
@@ -372,6 +373,7 @@ impl Core {
     fn load_media(&mut self, id: u64, url: String, headers: Vec<(String, String)>) {
         let video = self.target.as_ref().map(|t| t.id().to_string()).unwrap_or_default();
         let start_ms = self.state.progress.get(&video).filter(|p| !p.finished() && self.restart.as_ref() != Some(&video)).map_or(0, |p| p.position_ms);
+        let start_ms = self.party_start_ms().unwrap_or(start_ms);
         let (audio, sub) = (language_codes(&self.state.audio_lang).join(","), language_codes(&self.state.sub_lang).join(","));
         if let Some((_, player)) = self.outside.clone().filter(|o| o.0 == id) {
             return self.open_outside(id, player, &url, &headers, start_ms);
@@ -428,6 +430,9 @@ impl Core {
         if self.ui.get_page() != Page::Player || self.player.as_ref().is_none_or(|s| s.id != now.run) {
             return;
         }
+        if let Some(t) = self.party.as_mut() {
+            t.heard = Instant::now();
+        }
         let Some(s) = self.player.as_mut() else { return };
         let id = s.id;
         let before = std::mem::replace(&mut s.snapshot, now.clone());
@@ -478,6 +483,9 @@ impl Core {
         if first_end {
             self.record_progress();
             let closed = self.player.as_ref().is_some_and(|s| s.card_closed);
+            if self.party_guest() {
+                return;
+            }
             if self.tired() {
                 self.back();
             } else if self.state.autoplay_next && !closed && self.following().is_some() {
@@ -523,6 +531,7 @@ impl Core {
         if !ACTIVE.get() {
             return;
         }
+        self.party_left_player();
         self.record_progress();
         self.flush();
         self.start_id.fetch_add(1, Ordering::SeqCst);
@@ -541,6 +550,10 @@ impl Core {
         self.ui.set_player_error("".into());
     }
 
+    pub fn speed(&self) -> f64 {
+        self.party_speed().unwrap_or_else(|| tune::settings(&self.state.tunes).iter().find(|s| s.0 == "speed").and_then(|s| s.1.parse().ok()).unwrap_or(1.0))
+    }
+
     pub fn playing(&self, private: bool) -> Option<Activity> {
         let (t, now) = (self.target.as_ref()?, &self.player.as_ref()?.snapshot);
         let episode = t.episode();
@@ -550,7 +563,7 @@ impl Core {
             _ => "Playing".to_string(),
         };
         let state = if episode.is_empty() || private { doing } else { format!("{doing}, {episode}") };
-        let speed = tune::settings(&self.state.tunes).iter().find(|s| s.0 == "speed").and_then(|s| s.1.parse().ok()).unwrap_or(1.0);
+        let speed = self.speed();
         let start = now_ms() / 1000 - (now.position / speed) as i64;
         let playing = now.loaded && !now.paused && !now.buffering && now.duration > 0.0;
         let shown = Some(&t.meta).filter(|_| !private);
@@ -562,6 +575,7 @@ impl Core {
             link: shown.and_then(|m| public_page(&m.id)),
             paused: now.loaded.then_some(now.paused),
             times: playing.then(|| (start, start + (now.duration / speed) as i64)),
+            party: None,
         })
     }
 
@@ -648,7 +662,7 @@ impl Core {
     }
 
     fn tired(&self) -> bool {
-        self.state.ask_watching && self.state.autoplay_next && self.in_a_row >= 3
+        self.party.is_none() && self.state.ask_watching && self.state.autoplay_next && self.in_a_row >= 3
     }
 
     pub fn close_next(&mut self) {
@@ -661,7 +675,7 @@ impl Core {
     }
 
     fn show_card(&mut self, at: f64, duration: f64) {
-        let (more, tired) = (self.ui.get_has_next(), self.tired());
+        let (more, tired) = (self.ui.get_has_next() && !self.party_guest(), self.tired());
         let Some(s) = self.player.as_mut() else { return };
         let from = tune::next_card_from(&tune::parts(&s.snapshot.chapters, &s.parts, duration), duration);
         if at < from {
@@ -730,7 +744,7 @@ impl Core {
         });
     }
 
-    fn switch_to(&mut self, next: Target, ready: Option<Stream>) {
+    pub fn switch_to(&mut self, next: Target, ready: Option<Stream>) {
         let Some(previous) = self.player.as_ref().and_then(|s| s.stream.clone()) else { return };
         self.stop_picking();
         self.record_progress();
@@ -778,10 +792,19 @@ impl Core {
         if self.ui.get_asking() {
             self.close_next();
         }
-        self.send(Command::Pause(!self.ui.get_paused()));
+        let pause = !self.ui.get_paused();
+        self.party_pause(pause);
+        self.send(Command::Pause(pause));
     }
 
     pub fn seek(&mut self, to: f64) {
+        let end = self.player.as_ref().map(|s| s.snapshot.duration).filter(|d| *d > 0.0).unwrap_or(f64::MAX);
+        if self.party_seek(to.clamp(0.0, end)) {
+            self.move_to(to);
+        }
+    }
+
+    pub fn move_to(&mut self, to: f64) {
         if let Some(s) = self.player.as_mut() {
             s.ended = false;
             let end = if s.snapshot.duration > 0.0 { s.snapshot.duration } else { f64::MAX };
@@ -872,15 +895,16 @@ impl Core {
 
     fn show_skip(&mut self, at: f64, duration: f64) {
         let more = self.ui.get_has_next();
+        let guest = self.party_guest();
         let Some(s) = self.player.as_mut() else { return };
         let skip = tune::part_at(&tune::parts(&s.snapshot.chapters, &s.parts, duration), at);
         if let Some(p) = &skip {
             let part = p.label.trim_start_matches("Skip ");
-            let on = self.state.auto_skip.iter().any(|a| a == part) && !s.snapshot.paused && !(more && part == "outro");
+            let on = self.state.auto_skip.iter().any(|a| a == part) && !s.snapshot.paused && !(more && part == "outro") && !guest;
             if on && !s.skipped.contains(&p.from) {
                 s.skipped.push(p.from);
-                s.remote.send(Command::Seek(p.to));
                 let done = format!("{}{} skipped to {}", part[..1].to_uppercase(), &part[1..], time(p.to));
+                self.seek(p.to);
                 return self.toast(done);
             }
         }
@@ -948,10 +972,18 @@ impl Core {
 
     pub fn pick_tune(&mut self, row: usize, option: usize) {
         let Some(t) = TUNES.get(row) else { return };
+        if let Some(rate) = t.options.get(option).filter(|_| t.key == "speed").and_then(|o| o.1.first()?.1.parse().ok())
+            && !self.party_rate(rate)
+        {
+            return self.show_tunes();
+        }
         self.change(|s| {
             s.tunes.insert(t.key.into(), option);
         });
         self.send(Command::Tune(tune::settings(&self.state.tunes)));
+        if let Some(t) = self.party.as_mut() {
+            t.speed = 0.0;
+        }
         self.show_tunes();
     }
 

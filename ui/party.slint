@@ -1,0 +1,242 @@
+import { Theme, Icon, Fade, Round, Btn, Field, Toggle } from "parts.slint";
+
+export struct PartyMember { id: string, name: string, initial: string, color: color, status: string, removable: bool }
+export struct ChatRow { key: string, name: string, color: color, body: string, mine: bool, failed: bool }
+
+export global Together {
+    in-out property <bool> open;
+    in-out property <bool> chatting;
+    in property <bool> active;
+    in property <bool> signed-in;
+    in-out property <bool> busy;
+    in-out property <string> error;
+    in property <string> code;
+    in property <string> invite;
+    in property <string> title;
+    in property <string> seats;
+    in property <bool> hosting;
+    in property <bool> host-only;
+    in property <bool> sharing;
+    in property <bool> can-share;
+    in property <bool> linked;
+    in property <bool> watching;
+    in property <string> other;
+    in property <string> waiting;
+    out property <bool> held: active && watching && host-only && !hosting;
+    in property <string> gap;
+    in-out property <int> unread;
+    in property <[PartyMember]> members;
+    in property <[ChatRow]> chat;
+    callback opened;
+    callback start;
+    callback join(string);
+    callback leave;
+    callback end;
+    callback watch;
+    callback catch-up;
+    callback switch;
+    callback only-host(bool);
+    callback share(bool);
+    callback remove(string);
+    callback send(string);
+    callback retry(string);
+}
+
+component Small inherits Text {
+    color: Theme.dim;
+    font-size: 13.5 * Theme.u;
+    wrap: word-wrap;
+}
+
+component Switch inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> detail;
+    in property <bool> on;
+    callback toggled(bool);
+    spacing: 14 * Theme.u;
+    VerticalLayout {
+        alignment: center;
+        spacing: 2 * Theme.u;
+        horizontal-stretch: 1;
+        Text { text: title; color: Theme.text; font-size: 14.5 * Theme.u; font-weight: 600; }
+        Small { text: detail; }
+    }
+    VerticalLayout { alignment: center; Toggle { on: root.on; toggled(v) => { root.toggled(v); } } }
+}
+
+component Tab inherits Rectangle {
+    in property <string> text;
+    in property <bool> picked;
+    callback clicked;
+    height: 36 * Theme.u;
+    border-radius: self.height / 2;
+    background: picked ? Theme.accent : a.has-hover ? #ffffff1a : #ffffff0d;
+    animate background { duration: 150ms; }
+    Text { text: root.text; color: picked ? Theme.on : Theme.text; font-size: 14 * Theme.u; font-weight: 600; }
+    a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component Dot inherits Rectangle {
+    in property <string> initial;
+    in property <color> tint;
+    width: 34 * Theme.u;
+    height: self.width;
+    border-radius: self.width / 2;
+    background: tint;
+    Text { text: initial; color: white; font-size: 15 * Theme.u; font-weight: 700; }
+}
+
+export component PartyPanel inherits TouchArea {
+    in property <bool> can-start;
+    callback closed;
+    property <float> p: 0;
+    property <bool> copied;
+    animate p { duration: 280ms; easing: cubic-bezier(0.2, 0, 0, 1); }
+    init => { p = 1; scope.focus(); Together.chatting = false; Together.opened(); }
+    opacity: p;
+    clicked => { root.closed(); }
+    Rectangle { background: #0000008a; }
+    scope := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.closed(); return accept; }
+            reject
+        }
+        TouchArea {
+            x: parent.width - self.width * p;
+            width: min(parent.width * 0.9, 460 * Theme.u);
+            Rectangle { background: Theme.black ? #000000f2 : #101010f2; border-top-left-radius: 24 * Theme.u; border-bottom-left-radius: 24 * Theme.u; }
+            VerticalLayout {
+                padding: 24 * Theme.u;
+                spacing: 18 * Theme.u;
+                HorizontalLayout {
+                    height: 38 * Theme.u;
+                    Text { text: "Watch party"; color: Theme.text; font-size: 20 * Theme.u; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+                    Round { size: 38 * Theme.u; icon-size: 20 * Theme.u; background: #ffffff14; icon: @image-url("img/close.svg"); clicked => { root.closed(); } }
+                }
+                if !Together.active : VerticalLayout {
+                    spacing: 14 * Theme.u;
+                    alignment: start;
+                    Small { text: Together.signed-in ? "Invite your friends. Everyone plays from their own sources and stays in sync." : "Sign in to your Nuvio account to use watch parties."; }
+                    if Together.signed-in && can-start : HorizontalLayout { alignment: start; Btn { primary: true; enabled: !Together.busy; text: "Start watch party"; clicked => { Together.start(); } } }
+                    if Together.signed-in : Text { text: "Join a watch party"; color: Theme.text; font-size: 15.5 * Theme.u; font-weight: 600; }
+                    if Together.signed-in : HorizontalLayout {
+                        spacing: 10 * Theme.u;
+                        typed := Field { horizontal-stretch: 1; placeholder: "6-character code"; accepted(t) => { Together.join(t); } }
+                        VerticalLayout { alignment: center; Btn { enabled: !Together.busy; text: Together.busy ? "Joining" : "Join"; clicked => { Together.join(typed.text); } } }
+                    }
+                    if Together.error != "" : Small { text: Together.error; color: #ff7a9c; }
+                }
+                if Together.active : HorizontalLayout {
+                    spacing: 8 * Theme.u;
+                    Tab { text: "Party"; picked: !Together.chatting; clicked => { Together.chatting = false; } }
+                    Tab { text: Together.unread > 0 ? "Chat (" + Together.unread + ")" : "Chat"; picked: Together.chatting; clicked => { Together.chatting = true; Together.unread = 0; } }
+                }
+                if Together.active && !Together.chatting : VerticalLayout {
+                    spacing: 18 * Theme.u;
+                    vertical-stretch: 1;
+                    alignment: start;
+                    HorizontalLayout {
+                        spacing: 12 * Theme.u;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            Small { text: "Party code"; }
+                            Text { text: Together.code; color: Theme.text; font-size: 28 * Theme.u; font-weight: 700; letter-spacing: 2 * Theme.u; }
+                        }
+                        VerticalLayout { alignment: center; Btn { primary: true; text: copied ? "Invite copied" : "Copy invite"; clicked => { hold.text = Together.invite; hold.select-all(); hold.copy(); copied = true; } } }
+                        hold := TextInput { visible: false; width: 0; height: 0; single-line: false; }
+                    }
+                    Small { text: Together.linked ? Together.title : "Reconnecting"; }
+                    if !Together.watching : HorizontalLayout { alignment: start; Btn { primary: true; text: "Watch with the party"; clicked => { root.closed(); Together.watch(); } } }
+                    if Together.other != "" : HorizontalLayout { alignment: start; Btn { text: "Switch the party to this"; clicked => { Together.switch(); } } }
+                    Small { text: Together.seats; }
+                    for m in Together.members : HorizontalLayout {
+                        spacing: 12 * Theme.u;
+                        Dot { initial: m.initial; tint: m.color; }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            Text { text: m.name; color: Theme.text; font-size: 15 * Theme.u; font-weight: 600; overflow: elide; }
+                            Small { text: m.status; }
+                        }
+                        if m.removable : VerticalLayout { alignment: center; Btn { text: "Remove"; clicked => { Together.remove(m.id); } } }
+                    }
+                    if Together.hosting : Switch { title: "Only I can control playback"; detail: "Others can still pause or rewind for themselves."; on: Together.host-only; toggled(v) => { Together.only-host(v); } }
+                    if Together.hosting && (Together.can-share || Together.sharing) : Switch { title: "Share my stream"; detail: "Friends can play your link instead of picking their own. It can include your debrid key."; on: Together.sharing; toggled(v) => { Together.share(v); } }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 10 * Theme.u;
+                        Btn { text: "Leave party"; clicked => { Together.leave(); } }
+                        if Together.hosting : Btn { text: "End for everyone"; clicked => { Together.end(); } }
+                    }
+                }
+                if Together.active && Together.chatting : VerticalLayout {
+                    spacing: 12 * Theme.u;
+                    vertical-stretch: 1;
+                    talk := Flickable {
+                        vertical-stretch: 1;
+                        content-height: max(self.height, lines.preferred-height);
+                        property <length> foot: min(0px, self.height - lines.preferred-height);
+                        changed foot => { self.content-y = self.foot; }
+                        init => { self.content-y = self.foot; }
+                        lines := VerticalLayout {
+                            width: parent.width;
+                            alignment: end;
+                            spacing: 10 * Theme.u;
+                            if Together.chat.length == 0 : Small { text: "No messages yet"; }
+                            for l in Together.chat : VerticalLayout {
+                                spacing: 2 * Theme.u;
+                                Text { text: l.mine ? "You" : l.name; color: l.color; font-size: 13 * Theme.u; font-weight: 700; }
+                                Text { text: l.body; color: Theme.text; font-size: 14.5 * Theme.u; wrap: word-wrap; opacity: l.failed ? 0.6 : 1; }
+                                if l.failed : again := Small { text: "Not sent. Click to try again."; color: #ff7a9c; TouchArea { mouse-cursor: pointer; clicked => { Together.retry(l.key); } } }
+                            }
+                        }
+                    }
+                    Field { placeholder: "Message"; init => { self.grab(); } accepted(t) => { Together.send(t); self.text = ""; } }
+                    Small { text: "Only people in this party can see the chat."; }
+                }
+            }
+        }
+    }
+}
+
+export component PartyNote inherits Fade {
+    height: 40 * Theme.u;
+    width: row.preferred-width;
+    border-radius: self.height / 2;
+    background: #161618e0;
+    row := HorizontalLayout {
+        padding-left: 18 * Theme.u;
+        padding-right: Together.gap != "" ? 5 * Theme.u : 18 * Theme.u;
+        spacing: 12 * Theme.u;
+        Text { text: Together.gap != "" ? Together.gap : Together.waiting; color: Theme.text; font-size: 14 * Theme.u; font-weight: 600; vertical-alignment: center; }
+        if Together.gap != "" : VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 30 * Theme.u;
+                width: up.preferred-width + 24 * Theme.u;
+                border-radius: self.height / 2;
+                background: a.has-hover ? Theme.bright : Theme.accent;
+                up := Text { text: "Catch up"; color: Theme.on; font-size: 13.5 * Theme.u; font-weight: 600; }
+                a := TouchArea { mouse-cursor: pointer; clicked => { Together.catch-up(); } }
+            }
+        }
+    }
+}
+
+export component PartyButton inherits Rectangle {
+    height: 44 * Theme.u;
+    width: inside.preferred-width;
+    border-radius: self.height / 2;
+    border-width: 1px;
+    border-color: Theme.edge;
+    background: t.has-hover ? Theme.card : Theme.raised;
+    animate background { duration: 150ms; }
+    inside := HorizontalLayout {
+        padding-left: 16 * Theme.u;
+        padding-right: 18 * Theme.u;
+        spacing: 10 * Theme.u;
+        VerticalLayout { alignment: center; Icon { source: @image-url("img/group.svg"); size: 20 * Theme.u; colorize: Theme.bright; } }
+        Text { text: Together.unread > 0 ? "Watch party, " + Together.unread + " new" : "Watch party"; color: Theme.text; font-size: 14 * Theme.u; font-weight: 600; vertical-alignment: center; }
+    }
+    t := TouchArea { mouse-cursor: pointer; clicked => { Together.open = true; } }
+}
