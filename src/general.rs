@@ -40,7 +40,7 @@ impl Core {
         self.ui.set_pure_black(s.black);
         self.ui.set_top_nav(s.top_bar);
         self.ui.set_to_tray(s.tray);
-        self.ui.set_discord(s.discord);
+        self.ui.set_discord(!s.no_discord);
         self.ui.set_with_windows(startup::with_windows());
     }
 
@@ -94,7 +94,7 @@ impl Core {
     fn set_general(&mut self, what: &str, on: bool) {
         match what {
             "black" => self.state.black = on,
-            "discord" => self.state.discord = on,
+            "discord" => self.state.no_discord = !on,
             "topbar" => self.state.top_bar = on,
             "tray" => {
                 self.state.tray = on;
@@ -122,7 +122,7 @@ impl Core {
     }
 
     fn show_presence(&mut self) {
-        let share = self.state.discord && !self.hidden && !self.ui.get_pin_cover();
+        let share = !self.state.no_discord && !self.hidden && !self.ui.get_pin_cover();
         let now = share.then(|| self.doing());
         self.presence.send_if_modified(|old| {
             let same = match (&*old, &now) {
@@ -139,7 +139,7 @@ impl Core {
     fn doing(&self) -> Activity {
         let page = self.ui.get_page();
         let plain = |details: String| Activity { details, ..Default::default() };
-        let listed = self.listed.as_ref().map(|t| (&t.meta, t.episode()));
+        let listed = self.listed.as_ref().map(|t| (&t.meta, ["Picking a stream".into(), t.episode()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<String>>().join(", ")));
         let title = match page {
             Page::Details => self.detail.as_ref().map(|m| (m, m.release_info.clone().unwrap_or_default())),
             Page::Streams => listed,

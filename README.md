@@ -50,7 +50,7 @@ Oxide has fewer features, which is part of the difference.
 - Right-click menus to add to your library, mark as watched, or start from the beginning
 - Seven color themes or a color you pick, and a pure black background
 - Close to the tray, start with Windows, and a search box in Settings
-- Discord status that shows what you're browsing, watching or have paused (off until you turn it on in Settings, General)
+- Discord status that shows what you're browsing, watching or have paused (turn it off in Settings, General)
 - An update bar when a new version is out. It downloads, checks and installs the update
 - Import from the Nuvio app on the same PC
 - Copy your addons, library, watch positions and watched episodes from Stremio. No Nuvio account needed. If you sign in to Nuvio later, what you have on the PC is added to your account

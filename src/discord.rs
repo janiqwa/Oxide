@@ -28,7 +28,7 @@ impl Activity {
     }
 
     fn json(&self, plain: bool) -> Value {
-        let mut v = json!({ "type": if self.watching { 3 } else { 0 } });
+        let mut v = json!({ "type": 3 });
         for (key, text) in [("details", &self.details), ("state", &self.state)] {
             if let Some(text) = fit(text) {
                 v[key] = json!(text);

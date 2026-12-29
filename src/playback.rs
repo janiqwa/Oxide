@@ -544,11 +544,12 @@ impl Core {
     pub fn playing(&self) -> Option<Activity> {
         let (t, now) = (self.target.as_ref()?, &self.player.as_ref()?.snapshot);
         let episode = t.episode();
-        let state = match (now.loaded && now.paused, episode.is_empty()) {
-            (true, true) => "Paused".into(),
-            (true, false) => format!("Paused, {episode}"),
-            _ => episode,
+        let doing = match now {
+            s if !s.loaded => "Loading".into(),
+            s if s.paused => format!("Paused at {} of {}", time(s.position), time(s.duration)),
+            _ => "Playing".to_string(),
         };
+        let state = if episode.is_empty() { doing } else { format!("{doing}, {episode}") };
         let speed = tune::settings(&self.state.tunes).iter().find(|s| s.0 == "speed").and_then(|s| s.1.parse().ok()).unwrap_or(1.0);
         let start = now_ms() / 1000 - (now.position / speed) as i64;
         let playing = now.loaded && !now.paused && !now.buffering && now.duration > 0.0;
