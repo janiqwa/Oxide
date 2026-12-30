@@ -93,6 +93,8 @@ Then copy `libmpv-2.dll`, `nuvio_engine.dll` and `nuvio-usenet.exe` from a relea
 
 To build the installer, put the release files in `dist` and compile `installer.iss` with [Inno Setup 6](https://jrsoftware.org/isinfo.php).
 
+GitHub runs the tests on every push. When the version in `Cargo.toml` is new and the tests pass, it also builds the release and publishes it with the text from `notes/<version>.md`.
+
 ## Credits
 
 - [NuvioDesktop](https://github.com/NuvioMedia/NuvioDesktop) (GPL-3.0): the design, icons, and behavior Oxide is ported from, and the torrent engine

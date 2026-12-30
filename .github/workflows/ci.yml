@@ -1,0 +1,112 @@
+name: Checks and release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PARTS_URL: https://github.com/janiqwa/Oxide/releases/download/parts-1/parts.zip
+  PARTS_SHA: 37e197a162eb6fb3d85831acfc38f7247e77815aaee8c76aba1a9f44e56ee7ff
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: Tests
+    runs-on: windows-2025
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.version.outputs.release }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: See if this is a new version
+        id: version
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          release=false
+          tag=$(git ls-remote --tags origin "refs/tags/v$version")
+          if [ "$GITHUB_REF" = refs/heads/main ] && [ -z "$tag" ]; then
+            [ -s "notes/$version.md" ] || { echo "::error::notes/$version.md is missing"; exit 1; }
+            release=true
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "Version $version, release: $release" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: tests-${{ hashFiles('Cargo.lock') }}
+          restore-keys: tests-
+      - name: Get mpv and the engines
+        run: |
+          curl -sSfL --retry 3 -o parts.zip "$PARTS_URL"
+          echo "$PARTS_SHA *parts.zip" | sha256sum -c
+          unzip -q parts.zip -d runtime
+      - name: Get ffmpeg
+        run: choco install ffmpeg -y --no-progress
+      - name: Run the tests
+        run: cargo test --locked
+
+  release:
+    name: Build and publish
+    needs: check
+    if: needs.check.outputs.release == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    concurrency:
+      group: release
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: release-${{ hashFiles('Cargo.lock') }}
+          restore-keys: release-
+      - name: Build
+        run: cargo build --release --locked
+      - name: Package
+        run: |
+          mkdir -p files/licenses out
+          curl -sSfL --retry 3 -o parts.zip "$PARTS_URL"
+          echo "$PARTS_SHA *parts.zip" | sha256sum -c
+          unzip -q parts.zip -d files
+          cp target/release/Oxide.exe README.md LICENSE files/
+          cp -r licenses/* files/licenses/
+          MSYS2_ARG_CONV_EXCL='*' "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" /Q "/DFiles=$(cygpath -w "$PWD/files")" "/O$(cygpath -w "$PWD/out")" installer.iss
+          (cd files && 7z a -bso0 "../out/Oxide-v$VERSION-windows-x64.zip" .)
+          unzip -tq "out/Oxide-v$VERSION-windows-x64.zip"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd out
+          zip="Oxide-v$VERSION-windows-x64.zip"
+          sum() { sha256sum "$1" | cut -d' ' -f1; }
+          {
+            cat "../notes/$VERSION.md"
+            printf '\nTo update, run the new `Oxide-Setup.exe`. The zip works without installing: extract it, run `Oxide.exe`, and keep the other files next to it.\n'
+            printf '\nThe app is not signed, so Windows may show a warning the first time.\n'
+            printf '\nAll tests passed, and GitHub built these files from the source: [see the run](%s).\n' "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            printf '\nSHA-256:\n- `Oxide-Setup.exe`: `%s`\n- `%s`: `%s`\n' "$(sum Oxide-Setup.exe)" "$zip" "$(sum "$zip")"
+          } > ../body.md
+          gh release create "v$VERSION" Oxide-Setup.exe "$zip" --target "$GITHUB_SHA" --title "Oxide $VERSION" --notes-file ../body.md --latest
