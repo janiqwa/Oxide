@@ -1,4 +1,4 @@
-use crate::core::{Core, post, with};
+use crate::core::{Core, now_ms, post, with};
 use crate::{Page, SettingHit, Theme, ThemeColor, Tray};
 use nuvio::discord::{self, Activity, Lobby, public_page, public_poster};
 use nuvio::theme::{THEMES, colors, parse, write};
@@ -203,6 +203,8 @@ impl Core {
         if !std::mem::take(&mut self.hidden) {
             return;
         }
+        self.opened = now_ms();
+        self.refresh_shows();
         if self.update.is_none() {
             self.look_for_update();
         }

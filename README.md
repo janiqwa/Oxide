@@ -58,7 +58,7 @@ Oxide has fewer features, which is part of the difference.
 
 ## What it doesn't do
 
-- Sync covers your addons, collections, Home rows, library, watched marks and progress. The other Home options stay on this PC. You can turn off sending for a profile in Settings. Oxide saves a backup of a profile before it first sends anything. Restoring a backup only puts back what's missing.
+- Sync covers your addons, collections, Home rows, library, watched marks and progress. Other settings, like the theme and player options, stay on this PC. You can turn off sending for a profile in Settings. Oxide saves a backup of a profile before it first sends anything. Restoring a backup only puts back what's missing.
 - Cast pages, similar titles and film series come from TMDB and need your own TMDB key. Without one you still see the cast, trailers and basic details.
 - Collections can use lists from your addons and from TMDB. Lists from TMDB need your own TMDB key, and Trakt lists don't load.
 - No Trakt, Simkl, or plugins.
@@ -66,7 +66,7 @@ Oxide has fewer features, which is part of the difference.
 - Usenet works for streams that come from an addon. Searching your own indexers isn't in yet.
 - Torrents are off until you allow them or connect a debrid account. Downloads of torrents always connect directly.
 - You can't browse the files that are already in your debrid account.
-- Notifications for new episodes come only while Oxide is open or in the tray.
+- New episodes are checked every time you open Oxide and show up in Continue Watching. Windows notifications for them only come while Oxide is open or in the tray.
 - Downloads run only while Oxide is open or in the tray, and playlist streams (.m3u8, .mpd) can't be downloaded.
 
 Oxide does not host or provide any content. What you see depends on the addons you add.

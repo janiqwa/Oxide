@@ -1,7 +1,7 @@
 use crate::addon::{Meta, Video};
 use crate::store::State;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_IFIRSTDAYOFWEEK};
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime};
@@ -24,6 +24,8 @@ pub struct Show {
     pub background: Option<String>,
     pub episodes: Vec<Video>,
     pub next_check: i64,
+    #[serde(default)]
+    pub checked: i64,
 }
 
 pub fn day_number(date: &str) -> Option<i64> {
@@ -169,7 +171,16 @@ pub fn show(meta: &Meta, now: i64) -> Show {
         background: meta.background.clone(),
         episodes: kept.iter().map(|d| Video { overview: None, ..d.1.clone() }).collect(),
         next_check: now + wait,
+        checked: now,
     }
+}
+
+pub fn due(state: &State, shows: &[Show], opened: i64, now: i64) -> Vec<(String, String)> {
+    let known: HashMap<&str, &Show> = shows.iter().map(|s| (s.id.as_str(), s)).collect();
+    let is_due = |i: usize, id: &str| {
+        known.get(id).is_none_or(|s| s.next_check <= now || s.next_check > now + LONGEST || (i < FOLLOWED && s.checked < opened - HOUR))
+    };
+    watched_shows(state, now).into_iter().enumerate().filter(|(i, s)| is_due(*i, &s.1)).map(|(_, s)| s).collect()
 }
 
 impl Show {
@@ -256,6 +267,17 @@ mod tests {
         meta.videos = vec![video(1, 1, "2026-12-28")];
         assert_eq!(show(&meta, now).premiere(now).unwrap().0.id, "s:1:1");
         assert_eq!(show(&meta, now).premiere(at("2027-01-20")), None);
+    }
+
+    #[test]
+    fn opening_the_app_checks_again() {
+        let now = at("2026-12-23");
+        let mut state = State::default();
+        state.progress.insert("a".into(), Progress { content_id: "a".into(), kind: "series".into(), updated_ms: now - DAY, ..Default::default() });
+        let shows = [Show { id: "a".into(), checked: now - 5 * HOUR, next_check: now + DAY, ..Default::default() }];
+        assert_eq!(due(&state, &shows, now, now).len(), 1);
+        assert_eq!(due(&state, &shows, now - 5 * HOUR, now).len(), 0);
+        assert_eq!(due(&state, &[], now, now).len(), 1);
     }
 
     #[test]

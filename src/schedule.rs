@@ -5,7 +5,7 @@ use nuvio::addon::Video;
 use nuvio::calendar::{self, DAY, Show, air, date, local, month_of, weekday};
 use nuvio::toast;
 use slint::{ModelRc, SharedString, VecModel};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -54,8 +54,7 @@ impl Core {
 
     pub fn refresh_shows(&mut self) {
         let (now, manifests) = (now_ms(), self.state.manifests());
-        let known: HashMap<&str, i64> = self.shows.iter().map(|s| (s.id.as_str(), s.next_check)).collect();
-        let due: Vec<_> = calendar::watched_shows(&self.state, now).into_iter().filter(|(_, id)| known.get(id.as_str()).is_none_or(|at| *at <= now || *at > now + calendar::LONGEST)).collect();
+        let due = calendar::due(&self.state, &self.shows, self.opened, now);
         if self.checking || due.is_empty() || manifests.is_empty() {
             self.refresh_continue();
             return self.announce();
@@ -84,7 +83,7 @@ impl Core {
                             }
                             show
                         }
-                        Err(_) => Show { next_check: now + calendar::RETRY, ..old.unwrap_or_default() },
+                        Err(_) => Show { next_check: now + calendar::RETRY, checked: now, ..old.unwrap_or_default() },
                     };
                     c.shows.push(Show { id, kind, ..show });
                 }
