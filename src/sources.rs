@@ -1,15 +1,18 @@
-use crate::core::{Core, Found, Target, now_ms, post};
+use crate::core::{Core, Found, Target, now_ms, post, read_cache, write_cache};
 use crate::{CollectionRow, DebridRow, Page, PickRow, StreamRow, Tag};
 use nuvio::addon::{Client, Manifest};
 use nuvio::debrid::{Debrid, SERVICES, Saved, Wanted};
+use nuvio::names::Names;
 use nuvio::pick::{AUTO, KINDS, LANGUAGES, LIMITS, Rules, SIZES, SORTS, WAITS};
 use nuvio::store::{secret, set_secret};
 use nuvio::stream::{Source, Stream, next_match};
 use slint::{ModelRc, SharedString, VecModel};
 use std::collections::HashMap;
+use std::path::Path;
 use std::time::Duration;
 
 const TRIES: usize = 5;
+const OTHERS: &str = "Other titles";
 
 #[derive(Default)]
 pub struct Picking {
@@ -55,6 +58,20 @@ async fn ask_ready(debrid: &Option<Debrid>, streams: &[Stream]) -> HashMap<Strin
         Some(d) if d.service.knows_ready() => d.ready(&hashes(streams, &HashMap::new())).await.unwrap_or_default(),
         _ => HashMap::new(),
     }
+}
+
+pub async fn other_names(http: &reqwest::Client, dir: &Path, id: &str) -> Vec<String> {
+    let mut parts = id.split(':');
+    let show = parts.next().unwrap_or_default();
+    let key = if show.starts_with("tt") { format!("names:{show}") } else { format!("names:{show}:{}", parts.next().unwrap_or_default()) };
+    if let Some(known) = read_cache(dir, &key) {
+        return known;
+    }
+    let found = nuvio::names::look_up(http, id).await;
+    if !found.is_empty() {
+        write_cache(dir, &key, &found);
+    }
+    found
 }
 
 async fn fetch(client: &Client, from: &[Manifest], kind: &str, id: &str) -> Vec<Stream> {
@@ -153,10 +170,21 @@ impl Core {
     pub fn show_streams(&mut self) {
         let rules = self.state.rules.clone();
         let title = self.listed.as_ref().map(|t| t.meta.name.clone()).unwrap_or_default();
-        let found: Vec<&Found> = self.found.iter().flatten().filter(|f| !f.streams.is_empty()).collect();
-        let tabs: Vec<SharedString> = std::iter::once("All".into()).chain(found.iter().map(|f| f.addon.as_str().into())).collect();
-        let current = self.stream_filter.as_ref().and_then(|x| found.iter().position(|f| f.addon == *x)).map_or(0, |i| i as i32 + 1);
-        let picked: Vec<&&Found> = found.iter().filter(|f| self.stream_filter.as_ref().is_none_or(|x| *x == f.addon)).collect();
+        let known = Names::new(&title, self.other_names.as_deref().unwrap_or_default());
+        let mut right = known.sort(self.found.iter().flatten().flat_map(|f| &f.streams)).into_iter();
+        let (mut found, mut others): (Vec<Found>, Vec<Found>) = (vec![], vec![]);
+        for f in self.found.iter().flatten() {
+            let (good, bad): (Vec<_>, Vec<_>) = f.streams.iter().cloned().partition(|_| right.next().unwrap_or(true));
+            found.push(Found { addon: f.addon.clone(), streams: good });
+            others.push(Found { addon: f.addon.clone(), streams: bad });
+        }
+        found.retain(|f| !f.streams.is_empty());
+        others.retain(|f| !f.streams.is_empty());
+        let wrong: usize = others.iter().map(|f| f.streams.len()).sum();
+        self.stream_tabs = found.iter().map(|f| f.addon.clone()).chain((wrong > 0).then(|| OTHERS.to_string())).collect();
+        let tabs: Vec<SharedString> = std::iter::once("All".into()).chain(self.stream_tabs.iter().map(|t| if t == OTHERS { format!("{OTHERS} ({wrong})").into() } else { t.as_str().into() })).collect();
+        let current = self.stream_filter.as_ref().and_then(|x| self.stream_tabs.iter().position(|t| t == x)).map_or(0, |i| i as i32 + 1);
+        let picked: Vec<&Found> = if self.stream_filter.as_deref() == Some(OTHERS) { others.iter().collect() } else { found.iter().filter(|f| current == 0 || self.stream_filter.as_ref() == Some(&f.addon)).collect() };
         let total: usize = picked.iter().map(|f| f.streams.len()).sum();
         let mut shown: Vec<(String, Stream)> = vec![];
         if rules.sort == 0 {
@@ -194,11 +222,13 @@ impl Core {
             .collect();
         self.shown_streams = shown.into_iter().map(|(_, s)| s).collect();
         let waiting = self.found.iter().filter(|f| f.is_none()).count();
-        let busy = waiting > 0 || self.picking.checking > 0;
+        let busy = waiting > 0 || self.picking.checking > 0 || (self.other_names.is_none() && !self.found.is_empty());
         self.auto_pick(busy);
         let hidden = total - rows.len();
         let mut note = if self.found.is_empty() {
             "None of your addons has streams for this title.".to_string()
+        } else if rows.is_empty() && hidden == 0 && wrong > 0 {
+            format!("No streams for this title. Your addons sent {wrong} for other titles")
         } else if rows.is_empty() && hidden > 0 {
             format!("All {hidden} streams are hidden. Change what's hidden in Settings, Streams")
         } else if hidden > 0 {
@@ -260,13 +290,20 @@ impl Core {
         let (kind, id, title) = (next.meta.kind.clone(), next.id().to_string(), next.meta.name.clone());
         let (same, others): (Vec<Manifest>, Vec<Manifest>) = self.state.manifests().into_iter().filter(|m| m.name == previous.addon || m.supports("stream", &kind, &id)).partition(|m| m.name == previous.addon);
         let (client, rules, can, debrid) = (self.client.clone(), self.state.rules.clone(), self.can(), self.debrid());
+        let (http, dir) = (self.http.clone(), self.dir.clone());
         self.rt.spawn(async move {
-            let mut streams = fetch(&client, &same, &kind, &id).await;
+            let (streams, names) = tokio::join!(fetch(&client, &same, &kind, &id), other_names(&http, &dir, &id));
+            let known = Names::new(&title, &names);
+            let right = |all: Vec<Stream>| {
+                let keep = known.sort(&all);
+                all.into_iter().zip(keep).filter(|s| s.1).map(|s| s.0).collect::<Vec<_>>()
+            };
+            let mut streams = right(streams);
             let mut ready = ask_ready(&debrid, &streams).await;
             let usable: Vec<Stream> = streams.iter().filter(|s| can.play(s, &ready)).cloned().collect();
             let mut found = next_match(&usable, &previous).cloned();
             if found.is_none() && rules.picks() {
-                let more = fetch(&client, &others, &kind, &id).await;
+                let more = right(fetch(&client, &others, &kind, &id).await);
                 ready.extend(ask_ready(&debrid, &more).await);
                 streams.extend(more);
                 let shown = rules.apply(streams, &title, &ready);

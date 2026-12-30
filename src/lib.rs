@@ -11,6 +11,7 @@ pub mod finder;
 pub mod images;
 pub mod import;
 pub mod json;
+pub mod names;
 pub mod outside;
 pub mod party;
 pub mod pick;

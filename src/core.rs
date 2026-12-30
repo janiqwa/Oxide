@@ -2,7 +2,7 @@ use crate::details::Stop;
 use crate::home::{self, CONTINUE, UPCOMING};
 use crate::schedule::{short_date, today};
 use crate::screen::Before;
-use crate::sources::Picking;
+use crate::sources::{Picking, other_names};
 use crate::together::Together;
 use crate::{AddonRow, AirRow, HomeLine, App, CastRow, TrailerRow, ProviderForm, Details, Episode, FeedRow, Hero, Hover, Menu, MenuItem, Page, Poster, Season, folder, offline, playback};
 use anyhow::{Result, anyhow};
@@ -240,6 +240,8 @@ pub struct Core {
     hover_gen: u64,
     hovered: Option<Meta>,
     pub stream_filter: Option<String>,
+    pub stream_tabs: Vec<String>,
+    pub other_names: Option<Vec<String>>,
     pub shown_streams: Vec<Stream>,
     waiting_torrent: Option<Stream>,
     pub grid_metas: Vec<Meta>,
@@ -487,6 +489,8 @@ impl Core {
             hover_gen: 0,
             hovered: None,
             stream_filter: None,
+            stream_tabs: vec![],
+            other_names: None,
             shown_streams: vec![],
             waiting_torrent: None,
             grid_metas: vec![],
@@ -1871,6 +1875,17 @@ impl Core {
         self.target = Some(target);
         let sources: Vec<Manifest> = self.state.manifests().into_iter().filter(|m| m.supports("stream", &kind, &video)).collect();
         self.found = sources.iter().map(|_| None).collect();
+        self.other_names = None;
+        let (http, dir, video_id) = (self.http.clone(), self.dir.clone(), video.clone());
+        self.rt.spawn(async move {
+            let names = other_names(&http, &dir, &video_id).await;
+            post(move |c| {
+                if c.stream_gen == id {
+                    c.other_names = Some(names);
+                    c.show_streams();
+                }
+            });
+        });
         self.show_streams();
         for (i, m) in sources.into_iter().enumerate() {
             let (client, kind, video) = (self.client.clone(), kind.clone(), video.clone());
@@ -1899,8 +1914,7 @@ impl Core {
 
     pub fn filter_streams(&mut self, index: i32) {
         self.stop_picking();
-        let names: Vec<&String> = self.found.iter().flatten().filter(|f| !f.streams.is_empty()).map(|f| &f.addon).collect();
-        self.stream_filter = usize::try_from(index - 1).ok().and_then(|i| names.get(i)).map(|n| n.to_string());
+        self.stream_filter = usize::try_from(index - 1).ok().and_then(|i| self.stream_tabs.get(i)).cloned();
         self.show_streams();
     }
 
