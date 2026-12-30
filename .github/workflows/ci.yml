@@ -54,7 +54,7 @@ jobs:
         run: |
           curl -sSfL --retry 3 -o parts.zip "$PARTS_URL"
           echo "$PARTS_SHA *parts.zip" | sha256sum -c
-          unzip -q parts.zip -d runtime
+          7z x -bso0 -oruntime parts.zip
       - name: Get ffmpeg
         run: choco install ffmpeg -y --no-progress
       - name: Run the tests
@@ -89,12 +89,12 @@ jobs:
           mkdir -p files/licenses out
           curl -sSfL --retry 3 -o parts.zip "$PARTS_URL"
           echo "$PARTS_SHA *parts.zip" | sha256sum -c
-          unzip -q parts.zip -d files
+          7z x -bso0 -ofiles parts.zip
           cp target/release/Oxide.exe README.md LICENSE files/
           cp -r licenses/* files/licenses/
           MSYS2_ARG_CONV_EXCL='*' "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" /Q "/DFiles=$(cygpath -w "$PWD/files")" "/O$(cygpath -w "$PWD/out")" installer.iss
           (cd files && 7z a -bso0 "../out/Oxide-v$VERSION-windows-x64.zip" .)
-          unzip -tq "out/Oxide-v$VERSION-windows-x64.zip"
+          7z t -bso0 "out/Oxide-v$VERSION-windows-x64.zip"
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
