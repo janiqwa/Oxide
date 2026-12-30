@@ -55,8 +55,9 @@ impl Core {
     pub fn refresh_shows(&mut self) {
         let (now, manifests) = (now_ms(), self.state.manifests());
         let known: HashMap<&str, i64> = self.shows.iter().map(|s| (s.id.as_str(), s.next_check)).collect();
-        let due: Vec<_> = calendar::followed(&self.state, now).into_iter().filter(|(_, id)| known.get(id.as_str()).is_none_or(|at| *at <= now)).collect();
+        let due: Vec<_> = calendar::watched_shows(&self.state, now).into_iter().filter(|(_, id)| known.get(id.as_str()).is_none_or(|at| *at <= now || *at > now + calendar::LONGEST)).collect();
         if self.checking || due.is_empty() || manifests.is_empty() {
+            self.refresh_continue();
             return self.announce();
         }
         self.checking = true;
@@ -78,7 +79,9 @@ impl Core {
                     let show = match meta {
                         Ok(meta) => {
                             let show = calendar::show(&meta, now);
-                            c.metas.insert(format!("meta:{kind}:{id}"), Rc::new(meta));
+                            if let Some(old) = c.metas.get_mut(&format!("meta:{kind}:{id}")) {
+                                *old = Rc::new(meta);
+                            }
                             show
                         }
                         Err(_) => Show { next_check: now + calendar::RETRY, ..old.unwrap_or_default() },

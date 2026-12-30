@@ -1,3 +1,4 @@
+use crate::calendar::{DAY, air};
 use crate::collections::Collection;
 use crate::downloads::Download;
 use crate::addon::{Manifest, Meta, Video};
@@ -6,6 +7,8 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+
+const NEW_FOR: i64 = 60 * DAY;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
@@ -570,6 +573,53 @@ impl State {
         Some(next)
     }
 
+    pub fn new_since(&self, id: &str, videos: &[Video], since: i64, now: i64) -> usize {
+        let from = since.max(now - NEW_FOR);
+        let out = |v: &Video| v.released.as_deref().and_then(air).is_some_and(|(_, at)| at > from && at <= now);
+        videos.iter().filter(|v| v.season != 0 && out(v) && !self.is_watched(id, v.season, v.episode) && !self.progress.get(&v.id).is_some_and(Progress::finished)).count()
+    }
+
+    pub fn up_next<'a>(&self, meta: &'a Meta, p: &Progress, now: i64) -> Option<(&'a Video, usize)> {
+        let seed = meta.videos.iter().find(|v| v.id == p.video_id).or_else(|| meta.videos.iter().find(|v| Some(v.season) == p.season && Some(v.episode) == p.episode));
+        let furthest = meta.videos.iter().rev().find(|v| v.season != 0 && self.is_watched(&meta.id, v.season, v.episode));
+        let after = |v: Option<&Video>| v.and_then(|v| self.next_after(meta, &v.id));
+        let next = after(seed);
+        for v in [next, after(furthest)].into_iter().flatten() {
+            if self.new_since(&meta.id, std::slice::from_ref(v), p.updated_ms, now) > 0 {
+                let at = meta.videos.iter().position(|x| x.id == v.id).unwrap_or(0);
+                return Some((v, self.new_since(&meta.id, &meta.videos[at..], p.updated_ms, now)));
+            }
+        }
+        next.map(|v| (v, 0))
+    }
+
+    pub fn resume_at<'a>(&self, meta: &'a Meta, p: &Progress, now: i64) -> (Option<&'a Video>, usize, bool) {
+        if p.finished() {
+            return self.up_next(meta, p, now).map_or((None, 0, false), |(v, new)| (Some(v), new, false));
+        }
+        if self.is_watched(&p.content_id, p.season.unwrap_or(0), p.episode.unwrap_or(0))
+            && let Some((v, new)) = self.up_next(meta, p, now).filter(|n| n.1 > 0)
+        {
+            return (Some(v), new, false);
+        }
+        (meta.videos.iter().find(|v| v.id == p.video_id), 0, true)
+    }
+
+    pub fn only_marked(&self) -> Vec<Progress> {
+        let started: HashSet<&str> = self.progress.values().filter(|p| p.position_ms > 0).map(|p| p.content_id.as_str()).collect();
+        let mut furthest: HashMap<&str, (i64, i64)> = HashMap::new();
+        for key in &self.watched {
+            let mut parts = key.rsplitn(3, '|');
+            let (Some(Ok(episode)), Some(Ok(season)), Some(id)) = (parts.next().map(str::parse), parts.next().map(str::parse), parts.next()) else { continue };
+            if season > 0 && !started.contains(id) && !self.dismissed.contains_key(id) {
+                let at = furthest.entry(id).or_default();
+                *at = (season, episode).max(*at);
+            }
+        }
+        let show = |(id, (season, episode)): (&str, (i64, i64))| Progress { content_id: id.into(), kind: "series".into(), season: Some(season), episode: Some(episode), position_ms: 1, duration_ms: 1, ..Default::default() };
+        furthest.into_iter().map(show).collect()
+    }
+
     pub fn is_watched(&self, id: &str, season: i64, episode: i64) -> bool {
         self.watched.contains(&watched_key(id, Some(season), Some(episode)))
     }
@@ -652,6 +702,33 @@ mod tests {
         s.mark("a|1|3".into(), "a:3", true, 1);
         s.mark("a|1|4".into(), "a:4", true, 1);
         assert!(s.next_after(&meta, "a:1").is_none());
+    }
+
+    #[test]
+    fn new_episodes_are_counted() {
+        let now = air("2026-12-23").unwrap().1;
+        let video = |e: i64, date: &str| Video { id: format!("a:{e}"), season: 1, episode: e, released: Some(date.into()), ..Default::default() };
+        let meta = Meta { id: "a".into(), videos: vec![video(1, "2026-01-01"), video(2, "2026-12-10"), video(3, "2026-12-20"), video(4, "2026-12-30")], ..Default::default() };
+        let pick = |s: &State, p: &Progress| {
+            let (v, new, resumed) = s.resume_at(&meta, p, now);
+            (v.map_or(0, |v| v.episode), new, resumed)
+        };
+        let mut s = State::fresh();
+        let seen = |at: i64, pos: i64| Progress { season: Some(1), episode: Some(1), ..p("a", "a:1", at, pos) };
+        assert_eq!(pick(&s, &seen(now - 100 * DAY, 100)), (2, 2, false));
+        assert_eq!(pick(&s, &seen(now - 5 * DAY, 100)), (2, 0, false), "it was out already");
+        assert_eq!(pick(&s, &seen(now - 100 * DAY, 80)), (1, 0, true));
+        s.watched.insert("a|1|1".into());
+        assert_eq!(pick(&s, &seen(now - 100 * DAY, 80)), (2, 2, false), "marked watched near the end");
+        assert_eq!(pick(&s, &Progress { video_id: "other".into(), ..seen(now - 100 * DAY, 100) }), (2, 2, false));
+        s.watched.insert("a|1|2".into());
+        let only = s.only_marked();
+        assert_eq!((only.len(), only[0].episode), (1, Some(2)));
+        assert_eq!(pick(&s, &only[0]), (3, 1, false));
+        s.watched.insert("a|1|3".into());
+        assert_eq!(pick(&s, &only[0]), (4, 0, false));
+        s.dismiss("a".into(), 1);
+        assert!(s.only_marked().is_empty());
     }
 
     #[test]

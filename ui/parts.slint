@@ -1,6 +1,6 @@
 import { ListView, ScrollView } from "std-widgets.slint";
 
-export struct Poster { id: string, kind: string, title: string, note: string, over: string, tag: string, image: image, ready: bool, progress: float, watched: bool, w: float, h: float }
+export struct Poster { id: string, kind: string, title: string, note: string, over: string, tag: string, image: image, ready: bool, progress: float, watched: bool, fresh: bool, w: float, h: float }
 export struct FeedRow { title: string, status: string, more: bool, wide: bool, loading: bool, tall: float, long: float, items: [Poster] }
 export struct Episode { id: string, label: string, title: string, overview: string, date: string, image: image, ready: bool, watched: bool, progress: float }
 export struct Season { label: string, image: image, ready: bool }
@@ -494,7 +494,7 @@ component WideCard inherits Rectangle {
         width: tag.preferred-width + 14 * Theme.u;
         height: 24 * Theme.u;
         border-radius: 5 * Theme.u;
-        background: Theme.bg.with-alpha(0.816);
+        background: data.fresh ? #1d4ed8 : Theme.bg.with-alpha(0.816);
         tag := Text { text: data.tag; color: Theme.text; font-size: 11.5 * Theme.u; font-family: Theme.system; font-weight: 700; }
     }
     VerticalLayout {
@@ -563,7 +563,7 @@ component StripCard inherits Rectangle {
         HorizontalLayout {
             spacing: 10 * Theme.u;
             Text { text: data.title; color: Theme.text; font-size: 18 * Theme.u; font-weight: 700; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
-            if data.tag != "" && data.progress <= 0 : Badge { text: data.tag; background: Theme.card; }
+            if data.tag != "" && data.progress <= 0 : Badge { text: data.tag; background: data.fresh ? #1d4ed8 : Theme.card; }
         }
         if data.over != "" : Text { text: data.over; color: Theme.dim; font-size: 14 * Theme.u; font-weight: 600; }
         if data.note != "" : Text { text: data.note; color: Theme.dim; font-size: 14 * Theme.u; overflow: elide; }
@@ -594,7 +594,7 @@ component TallCard inherits Rectangle {
         background: Theme.raised;
         if !data.ready : Text { width: parent.width - 20 * Theme.u; text: data.title; color: #5d6165; font-size: 13 * Theme.u; wrap: word-wrap; horizontal-alignment: center; }
         if data.ready : Art { fade: waited; source: data.image; }
-        if data.tag != "" : Badge { x: parent.width - self.width - 7 * Theme.u; y: 7 * Theme.u; text: data.tag; }
+        if data.tag != "" : Badge { x: parent.width - self.width - 7 * Theme.u; y: 7 * Theme.u; text: data.tag; background: data.fresh ? #1d4ed8 : Theme.bg.with-alpha(0.816); }
         if data.progress > 0 : Rectangle {
             x: 8 * Theme.u;
             y: parent.height - self.height - 8 * Theme.u;

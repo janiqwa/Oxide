@@ -169,7 +169,10 @@ impl Core {
             self.show_watching(CONTINUE, "Continue Watching", vec![]);
             return self.show_watching(UPCOMING, "Upcoming", vec![]);
         }
-        let recent: Vec<Progress> = self.state.recent().into_iter().take(ROW_ITEMS).cloned().collect();
+        let now = now_ms();
+        let news = |p: &Progress| self.shows.iter().any(|s| s.id == p.content_id && self.state.new_since(&s.id, &s.episodes, p.updated_ms, now) > 0);
+        let mut recent: Vec<Progress> = self.state.recent().into_iter().enumerate().filter(|(i, p)| *i < ROW_ITEMS || news(p)).map(|(_, p)| p.clone()).collect();
+        recent.extend(self.state.only_marked().into_iter().filter(news));
         let (hide_art, no_upcoming) = (self.state.home.hide_spoilers, self.state.home.no_upcoming);
         let mut all = vec![];
         let mut lookup = vec![];
@@ -187,15 +190,21 @@ impl Core {
                 meta.poster = c.poster.clone().or(meta.poster);
                 meta.background = c.background.clone().or(meta.background);
             }
-            let mut item = Poster { progress: if p.finished() { 0.0 } else { p.fraction() }, ..poster(&meta, &self.state) };
+            let (video, new, resumed) = cached.as_ref().map_or((None, 0, !p.finished()), |c| self.state.resume_at(c, &p, now));
+            let mut item = Poster { progress: if resumed { p.fraction() } else { 0.0 }, fresh: new > 0, ..poster(&meta, &self.state) };
             item.note = p.episode_title.clone().unwrap_or_default().into();
             if let (Some(s), Some(e)) = (p.season, p.episode) {
                 item.over = format!("S{s} E{e}").into();
             }
-            let mut later = None;
-            let video = if p.finished() {
-                let Some(next) = cached.as_ref().and_then(|c| self.state.next_after(c, &p.video_id)) else { continue };
-                item.tag = if released(next) {
+            let (mut at, mut later) = (p.updated_ms, None);
+            if !resumed {
+                let Some(next) = video else { continue };
+                item.tag = if new > 0 {
+                    at = next.released.as_deref().and_then(calendar::air).map_or(at, |a| a.1);
+                    format!("+{new} new").into()
+                } else if p.updated_ms == 0 {
+                    continue;
+                } else if released(next) {
                     "Next up".into()
                 } else if let Some(when) = airs(next).filter(|_| !no_upcoming) {
                     later = next.released.as_deref().and_then(calendar::air).map(|a| a.1);
@@ -203,20 +212,18 @@ impl Core {
                 } else {
                     continue;
                 };
-                Some(next)
             } else {
                 let left = (p.duration_ms - p.position_ms).max(0) / 60_000;
                 if p.duration_ms > 0 {
                     item.tag = if left >= 60 { format!("{}h {}m left", left / 60, left % 60) } else { format!("{left}m left") }.into();
                 }
-                cached.as_ref().and_then(|c| c.videos.iter().find(|v| v.id == p.video_id))
-            };
+            }
             if let Some(v) = video {
                 item.over = format!("S{} E{}", v.season, v.episode).into();
                 item.note = v.title.as_str().into();
-                meta.background = v.thumbnail.clone().filter(|_| !(hide_art && p.finished())).or(meta.background);
+                meta.background = v.thumbnail.clone().filter(|_| !(hide_art && !resumed)).or(meta.background);
             }
-            all.push(Watching { at: p.updated_ms, airs: later, item, meta });
+            all.push(Watching { at, airs: later, item, meta });
         }
         self.add_premieres(&mut all);
         all.sort_by_key(|w| std::cmp::Reverse(w.at));
@@ -300,15 +307,13 @@ impl Core {
 
     pub fn watching(&mut self, id: &str) -> Option<(Meta, Target, bool)> {
         let shown = self.home.lines.iter().filter(|l| l.key == CONTINUE || l.key == UPCOMING).flat_map(|l| &l.metas).find(|m| m.id == id)?.clone();
-        let p = self.state.recent().into_iter().find(|p| p.content_id == id).cloned();
+        let p = self.state.recent().into_iter().find(|p| p.content_id == id).cloned().or_else(|| self.state.only_marked().into_iter().find(|p| p.content_id == id));
         let meta = self.known_meta(&shown.kind, id).map_or_else(|| shown.clone(), |m| (*m).clone());
-        let started = p.as_ref().is_some_and(|p| !p.finished());
-        let video = match &p {
-            Some(p) if p.finished() => self.state.next_after(&meta, &p.video_id),
-            Some(p) => meta.videos.iter().find(|v| v.id == p.video_id),
-            None => meta.videos.iter().find(|v| v.season == 1 && v.episode == 1),
-        }
-        .cloned();
+        let (video, _, started) = match &p {
+            Some(p) => self.state.resume_at(&meta, p, now_ms()),
+            None => (meta.videos.iter().find(|v| v.season == 1 && v.episode == 1), 0, false),
+        };
+        let video = video.cloned();
         Some((shown, Target { meta, video }, started))
     }
 

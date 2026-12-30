@@ -10,6 +10,8 @@ pub const DAY: i64 = 86_400_000;
 const HOUR: i64 = 3_600_000;
 const TO_1601: i64 = 11_644_473_600_000;
 const FOLLOWED: usize = 150;
+const CHECKED: usize = 500;
+pub const LONGEST: i64 = 3 * DAY;
 const EPISODES: usize = 60;
 pub const RETRY: i64 = HOUR / 2;
 
@@ -128,6 +130,16 @@ pub fn followed(state: &State, now: i64) -> Vec<(String, String)> {
     recent.iter().map(|p| (&p.kind, &p.content_id)).chain(saved).filter(|s| seen.insert(s.1)).take(FOLLOWED).map(|(k, i)| (k.clone(), i.clone())).collect()
 }
 
+pub fn watched_shows(state: &State, now: i64) -> Vec<(String, String)> {
+    let mut all = followed(state, now);
+    let mut seen: HashSet<String> = all.iter().map(|s| s.1.clone()).collect();
+    let older = state.recent().into_iter().filter(|p| matches!(p.kind.as_str(), "series" | "tv" | "show")).map(|p| (p.kind.clone(), p.content_id.clone()));
+    let marked = state.only_marked().into_iter().map(|p| (p.kind, p.content_id));
+    all.extend(older.chain(marked).filter(|s| seen.insert(s.1.clone())));
+    all.truncate(CHECKED);
+    all
+}
+
 pub fn show(meta: &Meta, now: i64) -> Show {
     let mut seen = HashSet::new();
     let mut dated: Vec<(i64, &Video)> = meta
@@ -144,11 +156,10 @@ pub fn show(meta: &Meta, now: i64) -> Show {
     let next = dated.get(split).map(|d| d.0);
     let last = split.checked_sub(1).map(|i| dated[i].0);
     let wait = match (next, last) {
-        (Some(at), _) => (at + 3 * HOUR - now).min(7 * DAY),
-        (_, Some(at)) if at > now - 14 * DAY => 2 * DAY,
-        (_, Some(_)) => 7 * DAY,
-        _ if meta.videos.is_empty() => 14 * DAY,
-        _ => 30 * DAY,
+        (Some(at), _) => (at + 3 * HOUR - now).min(2 * DAY),
+        (_, Some(at)) if at > now - 14 * DAY => DAY / 2,
+        (_, Some(_)) => 2 * DAY,
+        _ => LONGEST,
     };
     Show {
         id: meta.id.clone(),
@@ -234,7 +245,8 @@ mod tests {
         let mut meta = Meta { id: "s".into(), videos: vec![video(1, 1, "2020-01-01"), video(2, 1, "2026-12-20"), video(2, 2, "2026-12-27")], ..Default::default() };
         let got = show(&meta, now);
         assert_eq!(got.episodes.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["s:2:1", "s:2:2"]);
-        assert!(got.next_check > at("2026-12-26") && got.next_check < at("2026-12-28"));
+        assert_eq!(got.next_check, now + 2 * DAY);
+        assert_eq!(show(&meta, at("2026-12-26")).next_check, air("2026-12-27").unwrap().1 + 3 * HOUR);
         assert_eq!(got.premiere(now), None);
 
         meta.videos = (1..=200).map(|n| video(1, n, if n <= 100 { "2026-12-01" } else { "2027-01-05" })).collect();
@@ -257,5 +269,8 @@ mod tests {
             state.library.push(Meta { id: id.into(), kind: kind.into(), ..Default::default() });
         }
         assert_eq!(followed(&state, now).into_iter().map(|f| f.1).collect::<Vec<_>>(), ["b", "a", "saved"]);
+        state.progress.get_mut("old").unwrap().position_ms = 1;
+        state.watched.insert("marked|2|3".into());
+        assert_eq!(watched_shows(&state, now).into_iter().map(|f| f.1).collect::<Vec<_>>(), ["b", "a", "saved", "old", "marked"]);
     }
 }
